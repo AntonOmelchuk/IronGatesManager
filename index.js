@@ -219,6 +219,7 @@ async function checkAndAnnounceUpcomingEvents() {
 
     const now = Date.now();
     const targetLeadMs = LEAD_TIME_MINUTES * 60 * 1000;
+    const dueEvents = [];
 
     for (const event of eventsList) {
       const dedupKey = `${event.id}_${event.timestampMs}`;
@@ -229,25 +230,34 @@ async function checkAndAnnounceUpcomingEvents() {
 
       // Trigger window: between 28.5 and 30.5 minutes before start
       if (diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000) {
-        const channel = await client.channels.fetch(channelId);
-        if (!channel || !channel.isTextBased()) {
-          console.error("❌ Configured announce channel not found or invalid.");
-          return;
-        }
-
-        const embed = buildEventEmbed(event, "Regroup in 30m");
-
-        await channel.send({
-          content: "@everyone",
-          embeds: [embed],
-          allowedMentions: { parse: ["everyone"] },
-        });
-
-        sentNotifications.add(dedupKey);
-        console.log(
-          `📢 Auto-announced event: ${event.title} in #${channel.name}`,
-        );
+        dueEvents.push({ event, dedupKey });
       }
+    }
+
+    if (dueEvents.length === 0) return;
+
+    const channel = await client.channels.fetch(channelId);
+    if (!channel || !channel.isTextBased()) {
+      console.error("❌ Configured announce channel not found or invalid.");
+      return;
+    }
+
+    // Discord allows up to 10 embeds per message
+    const embeds = dueEvents
+      .slice(0, 10)
+      .map(({ event }) => buildEventEmbed(event, "Regroup in 30m"));
+
+    await channel.send({
+      content: "@everyone",
+      embeds,
+      allowedMentions: { parse: ["everyone"] },
+    });
+
+    for (const { dedupKey, event } of dueEvents) {
+      sentNotifications.add(dedupKey);
+      console.log(
+        `📢 Auto-announced event: ${event.title} in #${channel.name}`,
+      );
     }
   } catch (error) {
     console.error("❌ Error in auto-announcement worker:", error);
