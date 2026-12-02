@@ -204,7 +204,7 @@ async function checkAndAnnounceUpcomingEvents() {
 
   try {
     // 1. Fetch configured announcement channel from Firebase
-    const configSnap = await db.reference(DISCORD_CONFIG_PATH).once("value");
+    const configSnap = await db.ref(DISCORD_CONFIG_PATH).once("value");
     if (!configSnap.exists()) return; // Alerts are turned OFF
 
     const configData = configSnap.val();
