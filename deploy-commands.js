@@ -1,7 +1,28 @@
-const { REST, Routes, SlashCommandBuilder } = require("discord.js");
+const {
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  PermissionFlagsBits,
+} = require("discord.js");
 require("dotenv").config();
 
 const commands = [
+  // Command /alerts [state: on | off]
+  new SlashCommandBuilder()
+    .setName("alerts")
+    .setDescription("Enable or disable 30-minute event alerts in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+    .addStringOption((option) =>
+      option
+        .setName("state")
+        .setDescription("Turn alerts on or off")
+        .setRequired(true)
+        .addChoices(
+          { name: "ON (Use this channel)", value: "on" },
+          { name: "OFF (Disable alerts)", value: "off" },
+        ),
+    ),
+
   // Command /pvp [count] [target]
   new SlashCommandBuilder()
     .setName("pvp")
