@@ -275,7 +275,11 @@ client.on("interactionCreate", async (interaction) => {
         )
         .setTimestamp();
 
-      await interaction.editReply({ embeds: [eventEmbed] });
+      await interaction.editReply({
+        content: "@everyone",
+        embeds: [eventEmbed],
+        allowedMentions: { parse: ["everyone"] },
+      });
     } catch (error) {
       console.error("Error in /event:", error);
       await interaction.editReply("❌ An error occurred while loading events.");
