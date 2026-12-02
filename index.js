@@ -5,6 +5,7 @@ const {
   REST,
   Routes,
   SlashCommandBuilder,
+  PermissionFlagsBits,
 } = require("discord.js");
 const admin = require("firebase-admin");
 require("dotenv").config();
@@ -32,6 +33,12 @@ const db = admin.database();
 const MEMBERS_PATH = "iron_gates_members";
 const EVENTS_PATH = "regroups/events";
 const ALLY_IMAGE_PATH = "images/ally";
+const DISCORD_CONFIG_PATH = "discord_settings/announce_channel";
+
+const LEAD_TIME_MINUTES = 30;
+
+// Deduplication tracker: stores `${eventId}_${timestampMs}`
+const sentNotifications = new Set();
 
 // ----------------------------------------------------------------
 // DICTIONARIES FOR EVENT STYLING
@@ -64,7 +71,6 @@ const EPIC_COLORS = {
   Antharas: "#8A8D90",
 };
 
-// Helper function to resolve dynamic emoji by event title/type
 function getEventEmoji(title = "", type = "") {
   const text = `${title} ${type}`.toLowerCase();
 
@@ -86,10 +92,9 @@ function getEventEmoji(title = "", type = "") {
   if (text.includes("dm") || text.includes("deathmatch"))
     return EVENT_EMOJIS.dm;
 
-  return "🛡️"; // Fallback emoji
+  return "🛡️";
 }
 
-// Helper function to resolve dynamic color by event title/type
 function getEventColor(title = "", type = "") {
   const text = `${title} ${type}`.toLowerCase();
 
@@ -104,7 +109,149 @@ function getEventColor(title = "", type = "") {
   if (text.includes("valakas")) return EPIC_COLORS.Valakas;
   if (text.includes("antharas")) return EPIC_COLORS.Antharas;
 
-  return "#F59E0B"; // Default amber color
+  return "#F59E0B";
+}
+
+// ----------------------------------------------------------------
+// SHARED HELPER: PARSE UPCOMING EVENTS & BUILD EMBED
+// ----------------------------------------------------------------
+async function getUpcomingEventsList() {
+  const ref = db.ref(EVENTS_PATH);
+  const snapshot = await ref.once("value");
+
+  if (!snapshot.exists()) {
+    return null;
+  }
+
+  const now = Date.now();
+  const eventsList = [];
+
+  snapshot.forEach((child) => {
+    const data = child.val();
+    if (!data) return;
+
+    let rawTime =
+      data.respawnTimestamp || data.timestamp || data.date || data.time;
+    let eventMs = Number(rawTime);
+
+    if (isNaN(eventMs)) {
+      eventMs = Date.parse(rawTime);
+    } else if (eventMs < 10000000000) {
+      eventMs *= 1000;
+    }
+
+    if (eventMs && eventMs >= now) {
+      eventsList.push({
+        id: child.key,
+        title:
+          data.title || data.name || data.eventName || child.key || "Event",
+        type: data.type || "",
+        timestampMs: eventMs,
+      });
+    }
+  });
+
+  eventsList.sort((a, b) => a.timestampMs - b.timestampMs);
+  return eventsList;
+}
+
+function buildEventEmbed(eventObj, customHeaderPrefix = "Next Regroup") {
+  const now = Date.now();
+  const unixSeconds = Math.floor(eventObj.timestampMs / 1000);
+
+  const totalSeconds = Math.max(
+    0,
+    Math.floor((eventObj.timestampMs - now) / 1000),
+  );
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+
+  const timeParts = [];
+  if (days > 0) timeParts.push(`${days}d`);
+  if (hours > 0 || days > 0) timeParts.push(`${hours}h`);
+  timeParts.push(`${minutes}m`);
+
+  const exactCountdown = timeParts.join(" ");
+  const emoji = getEventEmoji(eventObj.title, eventObj.type);
+  const color = getEventColor(eventObj.title, eventObj.type);
+
+  return new EmbedBuilder()
+    .setColor(color)
+    .setTitle(`${emoji} ${customHeaderPrefix}: ${eventObj.title}`)
+    .addFields(
+      {
+        name: "⏰ Start Time",
+        value: `<t:${unixSeconds}:F>`,
+        inline: true,
+      },
+      {
+        name: "⏳ Countdown",
+        value: `**${exactCountdown}** (<t:${unixSeconds}:R>)`,
+        inline: true,
+      },
+    )
+    .setTimestamp();
+}
+
+// ----------------------------------------------------------------
+// CRON WORKER: CHECK EVENTS EVERY MINUTE FOR 30-MIN AUTO-PING
+// ----------------------------------------------------------------
+async function checkAndAnnounceUpcomingEvents() {
+  if (sentNotifications.size > 1000) {
+    sentNotifications.clear();
+  }
+
+  try {
+    // 1. Fetch configured announcement channel from Firebase
+    const configSnap = await db.reference(DISCORD_CONFIG_PATH).once("value");
+    if (!configSnap.exists()) return; // Alerts are turned OFF
+
+    const configData = configSnap.val();
+    const channelId =
+      typeof configData === "string" ? configData : configData?.channelId;
+
+    if (!channelId) return;
+
+    // 2. Fetch upcoming events
+    const eventsList = await getUpcomingEventsList();
+    if (!eventsList || eventsList.length === 0) return;
+
+    const now = Date.now();
+    const targetLeadMs = LEAD_TIME_MINUTES * 60 * 1000;
+
+    for (const event of eventsList) {
+      const dedupKey = `${event.id}_${event.timestampMs}`;
+      if (sentNotifications.has(dedupKey)) continue;
+
+      const timeUntilEventMs = event.timestampMs - now;
+      const diffFromTargetMs = targetLeadMs - timeUntilEventMs;
+
+      // Trigger window: between 28.5 and 30.5 minutes before start
+      if (diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000) {
+        const channel = await client.channels.fetch(channelId);
+        if (!channel || !channel.isTextBased()) {
+          console.error("❌ Configured announce channel not found or invalid.");
+          return;
+        }
+
+        const embed = buildEventEmbed(event, "Regroup in 30m");
+
+        await channel.send({
+          content: "@everyone",
+          embeds: [embed],
+          allowedMentions: { parse: ["everyone"] },
+        });
+
+        sentNotifications.add(dedupKey);
+        console.log(
+          `📢 Auto-announced event: ${event.title} in #${channel.name}`,
+        );
+      }
+    }
+  } catch (error) {
+    console.error("❌ Error in auto-announcement worker:", error);
+  }
 }
 
 const client = new Client({
@@ -112,13 +259,54 @@ const client = new Client({
 });
 
 client.once("ready", () => {
-  console.log(`🤖 Iron Gates Manager is running as ${client.user.tag}!`);
+  console.log(`🤖 The 3rd Side Manager is running as ${client.user.tag}!`);
+
+  checkAndAnnounceUpcomingEvents();
+  setInterval(checkAndAnnounceUpcomingEvents, 60 * 1000);
 });
 
 client.on("interactionCreate", async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName } = interaction;
+
+  // ----------------------------------------------------------------
+  // COMMAND /alerts [state: on | off]
+  // ----------------------------------------------------------------
+  if (commandName === "alerts") {
+    await interaction.deferReply({ ephemeral: true });
+
+    const state = interaction.options.getString("state");
+
+    try {
+      const configRef = db.ref(DISCORD_CONFIG_PATH);
+
+      if (state === "on") {
+        await configRef.set({
+          channelId: interaction.channelId,
+          guildId: interaction.guildId,
+          enabledBy: interaction.user.tag,
+          updatedAt: admin.database.ServerValue.TIMESTAMP,
+        });
+
+        return interaction.editReply({
+          content: `✅ **Auto-alerts enabled!**\n30-minute event notifications will be sent to <#${interaction.channelId}>.`,
+        });
+      } else {
+        await configRef.remove();
+
+        return interaction.editReply({
+          content:
+            "🔕 **Auto-alerts disabled.** Automatic notifications have been stopped.",
+        });
+      }
+    } catch (error) {
+      console.error("Error in /alerts:", error);
+      await interaction.editReply(
+        "❌ An error occurred while updating alert settings.",
+      );
+    }
+  }
 
   // ----------------------------------------------------------------
   // COMMAND /pvp [count] [target]
@@ -197,39 +385,11 @@ client.on("interactionCreate", async (interaction) => {
     await interaction.deferReply();
 
     try {
-      const ref = db.ref(EVENTS_PATH);
-      const snapshot = await ref.once("value");
+      const eventsList = await getUpcomingEventsList();
 
-      if (!snapshot.exists()) {
+      if (eventsList === null) {
         return interaction.editReply(`📅 Path \`${EVENTS_PATH}\` is empty.`);
       }
-
-      const now = Date.now();
-      const eventsList = [];
-
-      snapshot.forEach((child) => {
-        const data = child.val();
-        if (!data) return;
-
-        let rawTime =
-          data.respawnTimestamp || data.timestamp || data.date || data.time;
-        let eventMs = Number(rawTime);
-
-        if (isNaN(eventMs)) {
-          eventMs = Date.parse(rawTime);
-        } else if (eventMs < 10000000000) {
-          eventMs *= 1000;
-        }
-
-        if (eventMs && eventMs >= now) {
-          eventsList.push({
-            title:
-              data.title || data.name || data.eventName || child.key || "Event",
-            type: data.type || "",
-            timestampMs: eventMs,
-          });
-        }
-      });
 
       if (eventsList.length === 0) {
         return interaction.editReply(
@@ -237,43 +397,7 @@ client.on("interactionCreate", async (interaction) => {
         );
       }
 
-      eventsList.sort((a, b) => a.timestampMs - b.timestampMs);
-      const nextEvent = eventsList[0];
-      const unixSeconds = Math.floor(nextEvent.timestampMs / 1000);
-
-      // Precise time remaining calculation
-      const totalSeconds = Math.floor((nextEvent.timestampMs - now) / 1000);
-      const days = Math.floor(totalSeconds / 86400);
-      const hours = Math.floor((totalSeconds % 86400) / 3600);
-      const minutes = Math.floor((totalSeconds % 3600) / 60);
-
-      const timeParts = [];
-      if (days > 0) timeParts.push(`${days}d`);
-      if (hours > 0 || days > 0) timeParts.push(`${hours}h`);
-      timeParts.push(`${minutes}m`);
-
-      const exactCountdown = timeParts.join(" ");
-
-      // Dynamic styling based on event title/type
-      const emoji = getEventEmoji(nextEvent.title, nextEvent.type);
-      const color = getEventColor(nextEvent.title, nextEvent.type);
-
-      const eventEmbed = new EmbedBuilder()
-        .setColor(color)
-        .setTitle(`${emoji} Next Regroup: ${nextEvent.title}`)
-        .addFields(
-          {
-            name: "⏰ Start Time",
-            value: `<t:${unixSeconds}:F>`,
-            inline: true,
-          },
-          {
-            name: "⏳ Countdown",
-            value: `**${exactCountdown}** (<t:${unixSeconds}:R>)`,
-            inline: true,
-          },
-        )
-        .setTimestamp();
+      const eventEmbed = buildEventEmbed(eventsList[0], "Next Regroup");
 
       await interaction.editReply({
         content: "@everyone",
@@ -354,7 +478,6 @@ client.on("interactionCreate", async (interaction) => {
       }
 
       const val = snapshot.val();
-      // Supports both string URL and object with url / imageUrl property
       const allyImgUrl =
         typeof val === "string" ? val : val?.url || val?.imageUrl || val?.src;
 
@@ -387,13 +510,13 @@ client.on("interactionCreate", async (interaction) => {
 
     const helpEmbed = new EmbedBuilder()
       .setColor("#3B82F6")
-      .setTitle("📖 Iron Gates Manager — Command Guide")
+      .setTitle("📖 The 3rd Side — Command Guide")
       .setDescription(
         "Welcome! Here is a breakdown of all available slash commands and how to use them.",
       )
       .addFields(
         {
-          name: "⚔️ `/pvp [count] [target]`",
+          name: "⚔️ `/pvp [count]`",
           value:
             "Update PvP score in the database.\n" +
             "• `count` *(required)*: Your new total PvP count.",
@@ -402,6 +525,11 @@ client.on("interactionCreate", async (interaction) => {
           name: "🛡️ `/event`",
           value:
             "Displays the next scheduled clan event or epic boss spawn along with an exact real-time countdown.",
+        },
+        {
+          name: "🔔 `/alerts [on | off]`",
+          value:
+            "Enables or disables automatic 30-minute event reminders in the current channel *(Admins/Mods only)*.",
         },
         {
           name: "🏆 `/top`",
@@ -430,7 +558,20 @@ client.login(process.env.DISCORD_TOKEN);
 // REGISTER SLASH COMMANDS
 // ----------------------------------------------------------------
 const commands = [
-  // Command /pvp [count] [target]
+  new SlashCommandBuilder()
+    .setName("alerts")
+    .setDescription("Enable or disable 30-minute event alerts in this channel")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+    .addStringOption((option) =>
+      option
+        .setName("state")
+        .setDescription("Turn alerts on or off")
+        .setRequired(true)
+        .addChoices(
+          { name: "ON (Use this channel)", value: "on" },
+          { name: "OFF (Disable alerts)", value: "off" },
+        ),
+    ),
   new SlashCommandBuilder()
     .setName("pvp")
     .setDescription("Update PvP count for a player")
@@ -441,23 +582,15 @@ const commands = [
         .setRequired(true)
         .setMinValue(0),
     ),
-
-  // Command /event
   new SlashCommandBuilder()
     .setName("event")
     .setDescription("Show the next upcoming event or boss spawn"),
-
-  // Command /top
   new SlashCommandBuilder()
     .setName("top")
     .setDescription("Show Iron Gates PvP leaderboard"),
-
-  // Command /ally
   new SlashCommandBuilder()
     .setName("ally")
     .setDescription("Show current alliance roster image"),
-
-  // Command /help
   new SlashCommandBuilder()
     .setName("help")
     .setDescription("Display available commands and quick guide"),
