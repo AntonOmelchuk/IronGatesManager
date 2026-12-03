@@ -174,8 +174,13 @@ async function getUpcomingEventsList() {
       eventsList.push({
         id: child.key,
         title:
-          data.title || data.name || data.eventName || child.key || "Event",
-        type: data.type || "",
+          data.event ||
+          data.title ||
+          data.name ||
+          data.eventName ||
+          child.key ||
+          "Event",
+        type: data.type || data.category || "",
         timestampMs: eventMs,
       });
     }
