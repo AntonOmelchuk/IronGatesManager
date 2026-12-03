@@ -6,6 +6,7 @@ const {
   Routes,
   SlashCommandBuilder,
   PermissionFlagsBits,
+  MessageFlags,
 } = require("discord.js");
 const admin = require("firebase-admin");
 require("dotenv").config();
@@ -190,13 +191,17 @@ async function getUpcomingEventsList() {
   return eventsList;
 }
 
-function buildEventEmbed(eventObj, customHeaderPrefix = "Next Regroup") {
+/**
+ * Builds a single Embed for one or multiple simultaneous events.
+ */
+function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix = "Regroup") {
+  const primaryEvent = eventsGroup[0];
   const now = Date.now();
-  const unixSeconds = Math.floor(eventObj.timestampMs / 1000);
+  const unixSeconds = Math.floor(primaryEvent.timestampMs / 1000);
 
   const totalSeconds = Math.max(
     0,
-    Math.floor((eventObj.timestampMs - now) / 1000),
+    Math.floor((primaryEvent.timestampMs - now) / 1000),
   );
   const days = Math.floor(totalSeconds / 86400);
   const hours = Math.floor((totalSeconds % 86400) / 3600);
@@ -208,12 +213,20 @@ function buildEventEmbed(eventObj, customHeaderPrefix = "Next Regroup") {
   timeParts.push(`${minutes}m`);
 
   const exactCountdown = timeParts.join(" ");
-  const emoji = getEventEmoji(eventObj.title, eventObj.type);
-  const color = getEventColor(eventObj.title, eventObj.type);
+  const emoji = getEventEmoji(primaryEvent.title, primaryEvent.type);
+  const color = getEventColor(primaryEvent.title, primaryEvent.type);
+
+  const joinedTitles = eventsGroup.map((e) => e.title).join(", ");
+  let fullTitle = `${emoji} ${customHeaderPrefix}: ${joinedTitles}`;
+
+  // Discord embed title max length is 256 chars
+  if (fullTitle.length > 256) {
+    fullTitle = `${fullTitle.slice(0, 253)}...`;
+  }
 
   return new EmbedBuilder()
     .setColor(color)
-    .setTitle(`${emoji} ${customHeaderPrefix}: ${eventObj.title}`)
+    .setTitle(fullTitle)
     .addFields(
       {
         name: "⏰ Start Time",
@@ -302,10 +315,19 @@ async function checkAndAnnounceUpcomingEvents() {
       return;
     }
 
-    // Discord allows up to 10 embeds per message
-    const embeds = dueEvents
+    // Group simultaneous events by timestampMs into a single embed per start time
+    const groupedByTime = new Map();
+    for (const { event } of dueEvents) {
+      const timeKey = event.timestampMs;
+      if (!groupedByTime.has(timeKey)) {
+        groupedByTime.set(timeKey, []);
+      }
+      groupedByTime.get(timeKey).push(event);
+    }
+
+    const embeds = Array.from(groupedByTime.values())
       .slice(0, 10)
-      .map(({ event }) => buildEventEmbed(event, "Regroup in 30m"));
+      .map((eventsGroup) => buildGroupedEventEmbed(eventsGroup, "Regroup"));
 
     await channel.send({
       content: "@everyone",
@@ -344,7 +366,7 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /alerts [mode: all | prime | off]
   // ----------------------------------------------------------------
   if (commandName === "alerts") {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const mode = interaction.options.getString("mode");
 
@@ -396,7 +418,7 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /pvp [count] [target]
   // ----------------------------------------------------------------
   if (commandName === "pvp") {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const newPvpCount = interaction.options.getInteger("count");
     const targetUser =
@@ -481,7 +503,16 @@ client.on("interactionCreate", async (interaction) => {
         );
       }
 
-      const eventEmbed = buildEventEmbed(eventsList[0], "Next Regroup");
+      // Group all upcoming events that share the earliest start timestamp
+      const nextTimestamp = eventsList[0].timestampMs;
+      const nextEventsGroup = eventsList.filter(
+        (e) => e.timestampMs === nextTimestamp,
+      );
+
+      const eventEmbed = buildGroupedEventEmbed(
+        nextEventsGroup,
+        "Next Regroup",
+      );
 
       await interaction.editReply({
         content: "@everyone",
@@ -590,7 +621,7 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /help
   // ----------------------------------------------------------------
   if (commandName === "help") {
-    await interaction.deferReply({ ephemeral: true });
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const helpEmbed = new EmbedBuilder()
       .setColor("#3B82F6")
