@@ -34,12 +34,12 @@ const db = admin.database();
 const MEMBERS_PATH = "iron_gates_members";
 const EVENTS_PATH = "regroups/events";
 const ALLY_IMAGE_PATH = "images/ally";
-const DISCORD_CONFIG_PATH = "discord_settings/announce_channel";
+const DISCORD_GUILDS_CONFIG_PATH = "discord_settings/guilds";
 const PRIME_TIME_PATH = "prime_time";
 
 const LEAD_TIME_MINUTES = 30;
 
-// Deduplication tracker: stores `${eventId}_${timestampMs}`
+// Deduplication tracker: stores `${guildId}_${eventId}_${timestampMs}`
 const sentNotifications = new Set();
 
 // ----------------------------------------------------------------
@@ -246,100 +246,120 @@ function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix = "Regroup") {
 // CRON WORKER: CHECK EVENTS EVERY MINUTE FOR 30-MIN AUTO-PING
 // ----------------------------------------------------------------
 async function checkAndAnnounceUpcomingEvents() {
-  if (sentNotifications.size > 1000) {
+  if (sentNotifications.size > 5000) {
     sentNotifications.clear();
   }
 
   try {
-    // 1. Fetch configured announcement channel & mode from Firebase
-    const configSnap = await db.ref(DISCORD_CONFIG_PATH).once("value");
-    if (!configSnap.exists()) return; // Alerts are turned OFF
+    // 1. Collect all configured guilds from Firebase
+    const guildConfigs = [];
 
-    const configData = configSnap.val();
-    const channelId =
-      typeof configData === "string" ? configData : configData?.channelId;
-    const alertMode =
-      typeof configData === "object" && configData?.mode
-        ? configData.mode
-        : "all";
+    const guildsSnap = await db.ref(DISCORD_GUILDS_CONFIG_PATH).once("value");
+    if (guildsSnap.exists()) {
+      guildsSnap.forEach((child) => {
+        const val = child.val();
+        if (val && val.channelId) {
+          guildConfigs.push({
+            guildKey: child.key,
+            channelId: val.channelId,
+            mode: val.mode || "all",
+          });
+        }
+      });
+    }
 
-    if (!channelId) return;
+    if (guildConfigs.length === 0) return; // Alerts are turned OFF everywhere
 
-    // 2. Fetch prime time settings if mode === "prime"
+    // 2. Fetch upcoming events once for all servers
+    const eventsList = await getUpcomingEventsList();
+    if (!eventsList || eventsList.length === 0) return;
+
+    const now = Date.now();
+    const targetLeadMs = LEAD_TIME_MINUTES * 60 * 1000;
+
+    // Filter events that are currently inside the 30-minute trigger window
+    const windowEvents = eventsList.filter((event) => {
+      const timeUntilEventMs = event.timestampMs - now;
+      const diffFromTargetMs = targetLeadMs - timeUntilEventMs;
+      return diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000;
+    });
+
+    if (windowEvents.length === 0) return;
+
+    // 3. Fetch prime time settings once if at least one guild uses "prime" mode
     let primeConfig = null;
-    if (alertMode === "prime") {
+    if (guildConfigs.some((cfg) => cfg.mode === "prime")) {
       const primeSnap = await db.ref(PRIME_TIME_PATH).once("value");
       if (primeSnap.exists()) {
         primeConfig = primeSnap.val();
       }
     }
 
-    // 3. Fetch upcoming events
-    const eventsList = await getUpcomingEventsList();
-    if (!eventsList || eventsList.length === 0) return;
+    // 4. Process and send alerts independently for each configured server
+    for (const cfg of guildConfigs) {
+      try {
+        const dueEvents = [];
 
-    const now = Date.now();
-    const targetLeadMs = LEAD_TIME_MINUTES * 60 * 1000;
-    const dueEvents = [];
+        for (const event of windowEvents) {
+          const dedupKey = `${cfg.guildKey}_${event.id}_${event.timestampMs}`;
+          if (sentNotifications.has(dedupKey)) continue;
 
-    for (const event of eventsList) {
-      const dedupKey = `${event.id}_${event.timestampMs}`;
-      if (sentNotifications.has(dedupKey)) continue;
+          if (
+            cfg.mode === "prime" &&
+            !isEventInPrimeTime(event.timestampMs, primeConfig)
+          ) {
+            sentNotifications.add(dedupKey);
+            console.log(
+              `⏭️ [${cfg.guildKey}] Skipped outside prime time (${primeConfig?.from}-${primeConfig?.to} UTC): ${event.title}`,
+            );
+            continue;
+          }
 
-      const timeUntilEventMs = event.timestampMs - now;
-      const diffFromTargetMs = targetLeadMs - timeUntilEventMs;
+          dueEvents.push({ event, dedupKey });
+        }
 
-      // Trigger window: between 28.5 and 30.5 minutes before start
-      if (diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000) {
-        // Check Prime Time filter if enabled
-        if (
-          alertMode === "prime" &&
-          !isEventInPrimeTime(event.timestampMs, primeConfig)
-        ) {
-          sentNotifications.add(dedupKey);
-          console.log(
-            `⏭️ Skipped outside prime time (${primeConfig?.from}-${primeConfig?.to} UTC): ${event.title}`,
+        if (dueEvents.length === 0) continue;
+
+        const channel = await client.channels.fetch(cfg.channelId);
+        if (!channel || !channel.isTextBased()) {
+          console.error(
+            `❌ [${cfg.guildKey}] Configured announce channel (${cfg.channelId}) not found or invalid.`,
           );
           continue;
         }
 
-        dueEvents.push({ event, dedupKey });
+        // Group simultaneous events by timestampMs into a single embed per start time
+        const groupedByTime = new Map();
+        for (const { event } of dueEvents) {
+          const timeKey = event.timestampMs;
+          if (!groupedByTime.has(timeKey)) {
+            groupedByTime.set(timeKey, []);
+          }
+          groupedByTime.get(timeKey).push(event);
+        }
+
+        const embeds = Array.from(groupedByTime.values())
+          .slice(0, 10)
+          .map((eventsGroup) => buildGroupedEventEmbed(eventsGroup, "Regroup"));
+
+        await channel.send({
+          content: "@everyone",
+          embeds,
+          allowedMentions: { parse: ["everyone"] },
+        });
+
+        for (const { dedupKey, event } of dueEvents) {
+          sentNotifications.add(dedupKey);
+          console.log(
+            `📢 [${channel.guild?.name || cfg.guildKey}] Auto-announced: ${event.title} in #${channel.name}`,
+          );
+        }
+      } catch (guildError) {
+        console.error(
+          `❌ Error sending alert to guild ${cfg.guildKey} (channel ${cfg.channelId}):`,
+          guildError,
+        );
       }
-    }
-
-    if (dueEvents.length === 0) return;
-
-    const channel = await client.channels.fetch(channelId);
-    if (!channel || !channel.isTextBased()) {
-      console.error("❌ Configured announce channel not found or invalid.");
-      return;
-    }
-
-    // Group simultaneous events by timestampMs into a single embed per start time
-    const groupedByTime = new Map();
-    for (const { event } of dueEvents) {
-      const timeKey = event.timestampMs;
-      if (!groupedByTime.has(timeKey)) {
-        groupedByTime.set(timeKey, []);
-      }
-      groupedByTime.get(timeKey).push(event);
-    }
-
-    const embeds = Array.from(groupedByTime.values())
-      .slice(0, 10)
-      .map((eventsGroup) => buildGroupedEventEmbed(eventsGroup, "Regroup"));
-
-    await channel.send({
-      content: "@everyone",
-      embeds,
-      allowedMentions: { parse: ["everyone"] },
-    });
-
-    for (const { dedupKey, event } of dueEvents) {
-      sentNotifications.add(dedupKey);
-      console.log(
-        `📢 Auto-announced event: ${event.title} in #${channel.name}`,
-      );
     }
   } catch (error) {
     console.error("❌ Error in auto-announcement worker:", error);
@@ -368,23 +388,32 @@ client.on("interactionCreate", async (interaction) => {
   if (commandName === "alerts") {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
+    if (!interaction.guildId) {
+      return interaction.editReply({
+        content: "❌ This command can only be used inside a Discord server.",
+      });
+    }
+
     const mode = interaction.options.getString("mode");
 
     try {
-      const configRef = db.ref(DISCORD_CONFIG_PATH);
+      const guildConfigRef = db
+        .ref(DISCORD_GUILDS_CONFIG_PATH)
+        .child(interaction.guildId);
 
       if (mode === "off") {
-        await configRef.remove();
+        await guildConfigRef.remove();
 
         return interaction.editReply({
           content:
-            "🔕 **Auto-alerts disabled.** Automatic notifications have been stopped.",
+            "🔕 **Auto-alerts disabled for this server.** Automatic notifications have been stopped.",
         });
       }
 
-      await configRef.set({
+      await guildConfigRef.set({
         channelId: interaction.channelId,
         guildId: interaction.guildId,
+        guildName: interaction.guild?.name || "Unknown Server",
         mode, // "all" or "prime"
         enabledBy: interaction.user.tag,
         updatedAt: admin.database.ServerValue.TIMESTAMP,
