@@ -34,6 +34,7 @@ const MEMBERS_PATH = "iron_gates_members";
 const EVENTS_PATH = "regroups/events";
 const ALLY_IMAGE_PATH = "images/ally";
 const DISCORD_CONFIG_PATH = "discord_settings/announce_channel";
+const PRIME_TIME_PATH = "prime_time";
 
 const LEAD_TIME_MINUTES = 30;
 
@@ -110,6 +111,35 @@ function getEventColor(title = "", type = "") {
   if (text.includes("antharas")) return EPIC_COLORS.Antharas;
 
   return "#F59E0B";
+}
+
+// ----------------------------------------------------------------
+// PRIME TIME HELPER (UTC+0)
+// ----------------------------------------------------------------
+function parseTimeToMinutes(timeStr) {
+  if (!timeStr || typeof timeStr !== "string") return null;
+  const [h, m] = timeStr.split(":").map(Number);
+  if (isNaN(h) || isNaN(m)) return null;
+  return h * 60 + m;
+}
+
+function isEventInPrimeTime(eventTimestampMs, primeConfig) {
+  if (!primeConfig || !primeConfig.from || !primeConfig.to) return true;
+
+  const fromMin = parseTimeToMinutes(primeConfig.from);
+  const toMin = parseTimeToMinutes(primeConfig.to);
+  if (fromMin === null || toMin === null) return true;
+
+  const eventDate = new Date(eventTimestampMs);
+  const eventMin = eventDate.getUTCHours() * 60 + eventDate.getUTCMinutes();
+
+  // Normal window within the same UTC day (e.g. 07:00 - 23:00)
+  if (fromMin <= toMin) {
+    return eventMin >= fromMin && eventMin <= toMin;
+  }
+
+  // Overnight window crossing 00:00 UTC (e.g. 18:00 - 02:00)
+  return eventMin >= fromMin || eventMin <= toMin;
 }
 
 // ----------------------------------------------------------------
@@ -203,17 +233,30 @@ async function checkAndAnnounceUpcomingEvents() {
   }
 
   try {
-    // 1. Fetch configured announcement channel from Firebase
+    // 1. Fetch configured announcement channel & mode from Firebase
     const configSnap = await db.ref(DISCORD_CONFIG_PATH).once("value");
     if (!configSnap.exists()) return; // Alerts are turned OFF
 
     const configData = configSnap.val();
     const channelId =
       typeof configData === "string" ? configData : configData?.channelId;
+    const alertMode =
+      typeof configData === "object" && configData?.mode
+        ? configData.mode
+        : "all";
 
     if (!channelId) return;
 
-    // 2. Fetch upcoming events
+    // 2. Fetch prime time settings if mode === "prime"
+    let primeConfig = null;
+    if (alertMode === "prime") {
+      const primeSnap = await db.ref(PRIME_TIME_PATH).once("value");
+      if (primeSnap.exists()) {
+        primeConfig = primeSnap.val();
+      }
+    }
+
+    // 3. Fetch upcoming events
     const eventsList = await getUpcomingEventsList();
     if (!eventsList || eventsList.length === 0) return;
 
@@ -230,6 +273,18 @@ async function checkAndAnnounceUpcomingEvents() {
 
       // Trigger window: between 28.5 and 30.5 minutes before start
       if (diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000) {
+        // Check Prime Time filter if enabled
+        if (
+          alertMode === "prime" &&
+          !isEventInPrimeTime(event.timestampMs, primeConfig)
+        ) {
+          sentNotifications.add(dedupKey);
+          console.log(
+            `⏭️ Skipped outside prime time (${primeConfig?.from}-${primeConfig?.to} UTC): ${event.title}`,
+          );
+          continue;
+        }
+
         dueEvents.push({ event, dedupKey });
       }
     }
@@ -281,28 +336,17 @@ client.on("interactionCreate", async (interaction) => {
   const { commandName } = interaction;
 
   // ----------------------------------------------------------------
-  // COMMAND /alerts [state: on | off]
+  // COMMAND /alerts [mode: all | prime | off]
   // ----------------------------------------------------------------
   if (commandName === "alerts") {
     await interaction.deferReply({ ephemeral: true });
 
-    const state = interaction.options.getString("state");
+    const mode = interaction.options.getString("mode");
 
     try {
       const configRef = db.ref(DISCORD_CONFIG_PATH);
 
-      if (state === "on") {
-        await configRef.set({
-          channelId: interaction.channelId,
-          guildId: interaction.guildId,
-          enabledBy: interaction.user.tag,
-          updatedAt: admin.database.ServerValue.TIMESTAMP,
-        });
-
-        return interaction.editReply({
-          content: `✅ **Auto-alerts enabled!**\n30-minute event notifications will be sent to <#${interaction.channelId}>.`,
-        });
-      } else {
+      if (mode === "off") {
         await configRef.remove();
 
         return interaction.editReply({
@@ -310,6 +354,31 @@ client.on("interactionCreate", async (interaction) => {
             "🔕 **Auto-alerts disabled.** Automatic notifications have been stopped.",
         });
       }
+
+      await configRef.set({
+        channelId: interaction.channelId,
+        guildId: interaction.guildId,
+        mode, // "all" or "prime"
+        enabledBy: interaction.user.tag,
+        updatedAt: admin.database.ServerValue.TIMESTAMP,
+      });
+
+      if (mode === "prime") {
+        const primeSnap = await db.ref(PRIME_TIME_PATH).once("value");
+        const primeVal = primeSnap.val();
+        const primeRangeText =
+          primeVal?.from && primeVal?.to
+            ? `(\`${primeVal.from} – ${primeVal.to}\` UTC)`
+            : "*(configured in database)*";
+
+        return interaction.editReply({
+          content: `✅ **Auto-alerts enabled (Prime Time only)!**\n30-minute notifications for events inside Prime Time ${primeRangeText} will be sent to <#${interaction.channelId}>.`,
+        });
+      }
+
+      return interaction.editReply({
+        content: `✅ **Auto-alerts enabled (All Events)!**\n30-minute notifications for all scheduled events will be sent to <#${interaction.channelId}>.`,
+      });
     } catch (error) {
       console.error("Error in /alerts:", error);
       await interaction.editReply(
@@ -537,9 +606,9 @@ client.on("interactionCreate", async (interaction) => {
             "Displays the next scheduled clan event or epic boss spawn along with an exact real-time countdown.",
         },
         {
-          name: "🔔 `/alerts [on | off]`",
+          name: "🔔 `/alerts [all | prime | off]`",
           value:
-            "Enables or disables automatic 30-minute event reminders in the current channel *(Admins/Mods only)*.",
+            "Configure 30-minute auto-alerts in the current channel: all events, Prime Time only, or off *(Admins/Mods only)*.",
         },
         {
           name: "🏆 `/top`",
@@ -570,15 +639,16 @@ client.login(process.env.DISCORD_TOKEN);
 const commands = [
   new SlashCommandBuilder()
     .setName("alerts")
-    .setDescription("Enable or disable 30-minute event alerts in this channel")
+    .setDescription("Configure 30-minute event alerts in this channel")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
     .addStringOption((option) =>
       option
-        .setName("state")
-        .setDescription("Turn alerts on or off")
+        .setName("mode")
+        .setDescription("Choose alert mode")
         .setRequired(true)
         .addChoices(
-          { name: "ON (Use this channel)", value: "on" },
+          { name: "ON (All events)", value: "all" },
+          { name: "ON (Prime Time only)", value: "prime" },
           { name: "OFF (Disable alerts)", value: "off" },
         ),
     ),
