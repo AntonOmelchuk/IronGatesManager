@@ -370,7 +370,7 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
 });
 
-client.once("ready", () => {
+client.once("clientReady", () => {
   console.log(`🤖 The 3rd Side Manager is running as ${client.user.tag}!`);
 
   checkAndAnnounceUpcomingEvents();
