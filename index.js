@@ -243,6 +243,26 @@ function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix = "Regroup") {
 }
 
 // ----------------------------------------------------------------
+// SAFE INTERACTION HELPER
+// ----------------------------------------------------------------
+async function safeDeferReply(interaction, options = {}) {
+  if (interaction.replied || interaction.deferred) return true;
+
+  try {
+    await interaction.deferReply(options);
+    return true;
+  } catch (err) {
+    if (err?.code === 10062 || err?.code === 40060) {
+      console.warn(
+        `⚠️ Interaction ${interaction.id} expired or already acknowledged (${err.code}).`,
+      );
+      return false;
+    }
+    throw err;
+  }
+}
+
+// ----------------------------------------------------------------
 // CRON WORKER: CHECK EVENTS EVERY MINUTE FOR 30-MIN AUTO-PING
 // ----------------------------------------------------------------
 async function checkAndAnnounceUpcomingEvents() {
@@ -370,6 +390,14 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
 });
 
+client.on("error", (error) => {
+  console.error("❌ Discord Client error:", error);
+});
+
+process.on("unhandledRejection", (reason) => {
+  console.error("❌ Unhandled Promise Rejection:", reason);
+});
+
 client.once("clientReady", () => {
   console.log(`🤖 The 3rd Side Manager is running as ${client.user.tag}!`);
 
@@ -386,7 +414,10 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /alerts [mode: all | prime | off]
   // ----------------------------------------------------------------
   if (commandName === "alerts") {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const ok = await safeDeferReply(interaction, {
+      flags: MessageFlags.Ephemeral,
+    });
+    if (!ok) return;
 
     if (!interaction.guildId) {
       return interaction.editReply({
@@ -447,7 +478,10 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /pvp [count] [target]
   // ----------------------------------------------------------------
   if (commandName === "pvp") {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const ok = await safeDeferReply(interaction, {
+      flags: MessageFlags.Ephemeral,
+    });
+    if (!ok) return;
 
     const newPvpCount = interaction.options.getInteger("count");
     const targetUser =
@@ -517,7 +551,8 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /event
   // ----------------------------------------------------------------
   if (commandName === "event") {
-    await interaction.deferReply();
+    const ok = await safeDeferReply(interaction);
+    if (!ok) return;
 
     try {
       const eventsList = await getUpcomingEventsList();
@@ -558,7 +593,8 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /top (PvP Leaderboard)
   // ----------------------------------------------------------------
   if (commandName === "top") {
-    await interaction.deferReply();
+    const ok = await safeDeferReply(interaction);
+    if (!ok) return;
 
     try {
       const ref = db.ref(MEMBERS_PATH);
@@ -609,7 +645,8 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /ally (Alliance Clan List Image)
   // ----------------------------------------------------------------
   if (commandName === "ally") {
-    await interaction.deferReply();
+    const ok = await safeDeferReply(interaction);
+    if (!ok) return;
 
     try {
       const ref = db.ref(ALLY_IMAGE_PATH);
@@ -650,7 +687,10 @@ client.on("interactionCreate", async (interaction) => {
   // COMMAND /help
   // ----------------------------------------------------------------
   if (commandName === "help") {
-    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const ok = await safeDeferReply(interaction, {
+      flags: MessageFlags.Ephemeral,
+    });
+    if (!ok) return;
 
     const helpEmbed = new EmbedBuilder()
       .setColor("#3B82F6")
