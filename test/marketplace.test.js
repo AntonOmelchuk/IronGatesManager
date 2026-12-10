@@ -226,6 +226,20 @@ test("refresh is silent and a price drop edits the same Discord post", async () 
   assert.equal(saved.guild.posts.lot.price.amount, 8);
 });
 
+test("a delivery retry after a price change reconciles the Discord message returned for the existing nonce", async () => {
+  const { client, db, channel, edits, saved } = fixture();
+  const run = (record) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements({ lot: record }) });
+  const price = { mode: "fixed", currency: "GB", amount: 7 };
+  const original = listing({ price });
+  const originalEmbed = buildMarketplaceEmbed(original).toJSON();
+  channel.send = async () => ({ id: "sent-before-checkpoint", embeds: [originalEmbed] });
+
+  await run({ ...original, updatedAt: createdAt + 1, price: { ...price, amount: 6 } });
+  assert.equal(edits[0].id, "sent-before-checkpoint");
+  assert.equal(edits[0].message.embeds[0].toJSON().description, "**💰 Price** · 6 GB");
+  assert.equal(saved.guild.posts.lot.price.amount, 6);
+});
+
 test("only sale reductions are highlighted, and currency changes compare the equivalent Adena", async () => {
   const { client, db, edits } = fixture();
   const run = (records) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements(records) });

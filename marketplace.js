@@ -226,6 +226,11 @@ async function deliverMarketplaceListings({ client, db, announcements }) {
           nonce,
           enforceNonce: true,
         });
+        // Discord can return the first message for a retried nonce after the listing has changed.
+        const deliveredDescription = message.embeds?.[0]?.description;
+        if (deliveredDescription && deliveredDescription !== listing.embed.data.description) {
+          await channel.messages.edit(message.id, { embeds: [listing.embed], allowedMentions: { parse: [] } });
+        }
         await updateSubscription(ref, subscription.subscriptionId, (latest) => {
           if (shouldSend(latest, listing)) {
             return recordPost(advanceCursor(latest, listing), listing, message.id);
