@@ -1,0 +1,76 @@
+# Iron Gates Manager
+
+Iron Gates Manager is the Discord bot for **The 3rd Side**, a Lineage II alliance. It brings
+event schedules, epic boss timers, PvP rankings, the alliance roster, and marketplace listings
+into Discord. It runs on Node.js, uses discord.js, and reads the same Firebase Realtime Database
+as the alliance website.
+
+[Alliance website](https://iron-gates.vercel.app/) ·
+[Marketplace](https://iron-gates.vercel.app/alliance/marketplace)
+
+## Commands
+
+| Command | What it does | Access |
+| --- | --- | --- |
+| `/event` | Shows the next regroup, event, or boss spawn with the time and countdown. It groups simultaneous events and pings @everyone. | Server members who can use slash commands |
+| `/alerts mode:all` | Sends automatic reminders about 30 minutes before scheduled events in this channel. | Manage Channels |
+| `/alerts mode:prime` | Sends only reminders for events within the configured UTC prime-time window. | Manage Channels |
+| `/alerts mode:off` | Disables scheduled event reminders for this server. | Manage Channels |
+| `/marketplace subscribe channel:#marketplace` | Sends new marketplace listings to the selected channel. | Manage Channels |
+| `/marketplace status` | Shows the active marketplace destination for this server. | Manage Channels |
+| `/marketplace unsubscribe` | Disables marketplace notifications for this server. | Manage Channels |
+| `/pvp count:<number>` | Updates your total PvP count and shows the change. Your Discord account must be linked to an Iron Gates member record. | Linked members |
+| `/top` | Shows the ten highest PvP scores in Iron Gates. | Server members who can use slash commands |
+| `/ally` | Displays the current alliance roster image. | Server members who can use slash commands |
+| `/help` | Opens the command guide in a private reply. | Server members who can use slash commands |
+
+## Marketplace feed
+
+Run `/marketplace subscribe` and select a text or announcement channel. Each server can choose
+one destination independently of its event alerts. The bot needs **View Channel**, **Send Messages**,
+and **Embed Links** in that channel.
+
+Each new **Sell**, **Buy**, or **Trade** listing gets an embed with its items, quantities, enchant levels,
+price or trade terms, notes, contact details, and a link to the Marketplace. The feed uses the existing
+boss emojis and colors for recognized epics and separate styles for weapons, armor, jewelry, and other items.
+Mixed-category lots use a neutral accent with an emoji beside each item.
+
+The feed starts with listings published after the subscription is enabled. It saves delivery progress
+in Firebase so it can pick up outstanding listings after a restart. Only new listings trigger a Discord
+post. Marketplace posts have mentions disabled.
+
+## Setup
+
+1. Create a Discord application and bot in the [Discord Developer Portal](https://discord.com/developers/applications).
+   Enable the **Server Members Intent** because the bot uses the guild member gateway intent.
+2. Install the bot in your server with the `bot` and `applications.commands` scopes.
+   Grant permissions for the features you want in the destination channels.
+3. Use a Firebase service account for the alliance project. Create a local `.env` file or set the same variables
+   through your host.
+
+   | Variable | Purpose |
+   | --- | --- |
+   | `DISCORD_TOKEN` | Bot token from the Discord Developer Portal |
+   | `CLIENT_ID` | Discord application ID |
+   | `FIREBASE_SERVICE_ACCOUNT_BASE64` | Base64-encoded Firebase service account JSON. For local development, the bot also accepts `serviceAccountKey.json` at the project root. |
+
+4. Install dependencies and start the bot. Node.js 22 or newer is recommended.
+
+   ```sh
+   npm ci
+   npm start
+   ```
+
+The bot registers global slash commands at startup. Run `npm run register` to register them separately.
+For Discloud, deploy the repository with its `discloud.config` and set the environment variables on the host.
+Keep `.env` and service account files private.
+
+## Development
+
+```sh
+npm test
+```
+
+The Marketplace integration reads `marketplaceListings` and stores each server's selected channel and
+delivery progress under `discord_settings/marketplace/<guildId>`. Event alert settings are in
+`discord_settings/guilds/<guildId>`.

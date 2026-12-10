@@ -2,13 +2,12 @@ const {
   Client,
   GatewayIntentBits,
   EmbedBuilder,
-  REST,
-  Routes,
-  SlashCommandBuilder,
-  PermissionFlagsBits,
   MessageFlags,
 } = require("discord.js");
 const admin = require("firebase-admin");
+const { registerCommands } = require("./deploy-commands");
+const { EVENT_EMOJIS, EPIC_COLORS } = require("./event-style");
+const { handleMarketplaceCommand, startMarketplaceDelivery } = require("./marketplace");
 require("dotenv").config();
 
 let serviceAccount;
@@ -45,34 +44,6 @@ const sentNotifications = new Set();
 // ----------------------------------------------------------------
 // DICTIONARIES FOR EVENT STYLING
 // ----------------------------------------------------------------
-const EVENT_EMOJIS = {
-  siege: "🏰",
-  ch: "🛡️",
-  mtb: "⚔️",
-  ctb: "🚩",
-  ebc: "🐲",
-  dm: "☠️",
-  qa: "🐜",
-  core: "⚙️",
-  orfen: "🕸️",
-  zaken: "🏴‍☠️",
-  tezza: "🎻",
-  baium: "👑",
-  antharas: "🐉",
-  valakas: "🔥",
-};
-
-const EPIC_COLORS = {
-  QueenAnt: "#C46100",
-  Orfen: "#0066CC",
-  Core: "#4CB140",
-  Zaken: "#005F60",
-  Baium: "#C58C00",
-  Frintezza: "#a14e9a",
-  Valakas: "#7D1007",
-  Antharas: "#8A8D90",
-};
-
 function getEventEmoji(title = "", type = "") {
   const text = `${title} ${type}`.toLowerCase();
 
@@ -401,6 +372,7 @@ process.on("unhandledRejection", (reason) => {
 client.once("clientReady", () => {
   console.log(`🤖 The 3rd Side Manager is running as ${client.user.tag}!`);
 
+  startMarketplaceDelivery({ client, db });
   checkAndAnnounceUpcomingEvents();
   setInterval(checkAndAnnounceUpcomingEvents, 60 * 1000);
 });
@@ -409,6 +381,18 @@ client.on("interactionCreate", async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName } = interaction;
+
+  if (commandName === "marketplace") {
+    const ok = await safeDeferReply(interaction, { flags: MessageFlags.Ephemeral });
+    if (ok) {
+      return handleMarketplaceCommand(interaction, {
+        db,
+        timestamp: admin.database.ServerValue.TIMESTAMP,
+      });
+    }
+    return;
+  }
+
 
   // ----------------------------------------------------------------
   // COMMAND /alerts [mode: all | prime | off]
@@ -425,7 +409,8 @@ client.on("interactionCreate", async (interaction) => {
       });
     }
 
-    const mode = interaction.options.getString("mode");
+    const mode = interaction.options.getString("mode")
+      ?? (interaction.options.getString("state") === "on" ? "all" : "off");
 
     try {
       const guildConfigRef = db
@@ -716,6 +701,10 @@ client.on("interactionCreate", async (interaction) => {
             "Configure 30-minute auto-alerts in the current channel: all events, Prime Time only, or off *(Admins/Mods only)*.",
         },
         {
+          name: "🛒 `/marketplace`",
+          value: "Subscribe a channel to new marketplace listings, check its status, or unsubscribe *(Admins/Mods only)*.",
+        },
+        {
           name: "🏆 `/top`",
           value: "Shows the Top 10 PvP leaderboard of Iron Gates clan members.",
         },
@@ -738,61 +727,4 @@ client.on("interactionCreate", async (interaction) => {
 
 client.login(process.env.DISCORD_TOKEN);
 
-// ----------------------------------------------------------------
-// REGISTER SLASH COMMANDS
-// ----------------------------------------------------------------
-const commands = [
-  new SlashCommandBuilder()
-    .setName("alerts")
-    .setDescription("Configure 30-minute event alerts in this channel")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
-    .addStringOption((option) =>
-      option
-        .setName("mode")
-        .setDescription("Choose alert mode")
-        .setRequired(true)
-        .addChoices(
-          { name: "ON (All events)", value: "all" },
-          { name: "ON (Prime Time only)", value: "prime" },
-          { name: "OFF (Disable alerts)", value: "off" },
-        ),
-    ),
-  new SlashCommandBuilder()
-    .setName("pvp")
-    .setDescription("Update PvP count for a player")
-    .addIntegerOption((option) =>
-      option
-        .setName("count")
-        .setDescription("New PvP count")
-        .setRequired(true)
-        .setMinValue(0),
-    ),
-  new SlashCommandBuilder()
-    .setName("event")
-    .setDescription("Show the next upcoming event or boss spawn"),
-  new SlashCommandBuilder()
-    .setName("top")
-    .setDescription("Show Iron Gates PvP leaderboard"),
-  new SlashCommandBuilder()
-    .setName("ally")
-    .setDescription("Show current alliance roster image"),
-  new SlashCommandBuilder()
-    .setName("help")
-    .setDescription("Display available commands and quick guide"),
-].map((command) => command.toJSON());
-
-const rest = new REST({ version: "10" }).setToken(process.env.DISCORD_TOKEN);
-
-(async () => {
-  try {
-    console.log("⏳ Registering Slash commands globally...");
-
-    await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), {
-      body: commands,
-    });
-
-    console.log("✅ Slash commands successfully registered!");
-  } catch (error) {
-    console.error("❌ Error registering commands:", error);
-  }
-})();
+registerCommands().catch((error) => console.error("❌ Error registering commands:", error));
