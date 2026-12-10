@@ -44,8 +44,9 @@ or a username from a Discord-linked account.
 The feed starts with listings published after the subscription is enabled. It saves delivery progress
 and Discord message IDs in Firebase so it can pick up outstanding listings after a restart. Price changes
 edit the original card. When a sale price drops, the card shows both amounts with a **📉 Price reduced**
-label. Refreshing a listing bumps it on the website. Price editing applies to posts with a saved Discord
-message ID. Marketplace posts have mentions disabled.
+label. Refreshing a listing bumps it on the website. Deleting a listing on the website removes its
+Discord post. Price edits and removals apply to posts with a saved Discord message ID. Marketplace
+posts have mentions disabled.
 
 ## Setup
 

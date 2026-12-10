@@ -25,17 +25,22 @@ function fixture() {
   };
   const posts = [];
   const edits = [];
+  const deletions = [];
+  const liveListings = new Set();
   const channel = {
     id: "channel",
     guildId: "guild",
     type: ChannelType.GuildText,
     permissionsFor: () => ({ has: () => true }),
     send: async (message) => ({ id: `message-${posts.push(message)}` }),
-    messages: { edit: async (id, message) => edits.push({ id, message }) },
+    messages: { edit: async (id, message) => edits.push({ id, message }), delete: async (id) => deletions.push(id) },
   };
   const client = { user: { id: "bot" }, channels: { fetch: async () => channel } };
   const db = {
     ref(path) {
+      if (path === "marketplaceListings") {
+        return { child: (id) => ({ get: async () => ({ exists: () => liveListings.has(id) }) }) };
+      }
       assert.equal(path, "discord_settings/marketplace");
       return {
         get: async () => ({ val: () => structuredClone(saved) }),
@@ -51,7 +56,7 @@ function fixture() {
       };
     },
   };
-  return { client, db, channel, saved, posts, edits };
+  return { client, db, channel, saved, posts, edits, deletions, liveListings };
 }
 
 test("one slash command list contains the existing commands and marketplace channel controls", () => {
@@ -278,4 +283,38 @@ test("legacy and deleted Discord posts are never reposted on price edits", async
   assert.equal(posts.length, 1);
   assert.equal(edits.length, 0);
   assert.equal(saved.guild.posts.tracked, undefined);
+});
+
+test("decimal GB prices display and compare without rounding to whole GB", () => {
+  const { normalizePrice, formatPrice, isPriceReduction } = require("../marketplace-price");
+  const gb = (amount) => normalizePrice({ mode: "fixed", currency: "GB", amount });
+  assert.equal(formatPrice(gb(4.5)), "4.5 GB");
+  assert.equal(formatPrice(gb(0.01)), "0.01 GB");
+  assert.equal(isPriceReduction(gb(5), gb(4.5)), true);
+  const adena = normalizePrice({ mode: "fixed", currency: "Adena", amount: 500_000_000 });
+  assert.equal(isPriceReduction(adena, gb(1)), false);
+  assert.equal(isPriceReduction(adena, gb(0.99)), true);
+  assert.equal(gb(0), null);
+});
+
+test("removed website lots delete only the tracked Discord message and retry transient errors", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { client, db, saved, channel, deletions, liveListings } = fixture();
+  const run = (records) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements(records) });
+  await run({ lot: listing() });
+  liveListings.add("lot");
+  await run({});
+  assert.equal(deletions.length, 0);
+  assert.equal(saved.guild.posts.lot.messageId, "message-1");
+
+  liveListings.delete("lot");
+  const remove = channel.messages.delete;
+  channel.messages.delete = async () => { throw new Error("Temporary failure"); };
+  await run({});
+  assert.equal(saved.guild.posts.lot.messageId, "message-1");
+  channel.messages.delete = remove;
+  await run({});
+  await run({});
+  assert.deepEqual(deletions, ["message-1"]);
+  assert.equal(saved.guild.posts.lot, undefined);
 });
