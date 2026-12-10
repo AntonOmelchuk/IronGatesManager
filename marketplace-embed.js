@@ -1,5 +1,6 @@
 const { EmbedBuilder, escapeMarkdown } = require("discord.js");
 const { EVENT_EMOJIS, EPIC_COLORS } = require("./event-style");
+const { formatPrice, normalizePrice } = require("./marketplace-price");
 
 const MARKETPLACE_URL = "https://iron-gates.vercel.app/alliance/marketplace";
 const LISTING_TYPES = {
@@ -39,11 +40,6 @@ const EPIC_NAMES = [
   [/\bantharas\b/i, "epic_antharas"],
   [/\bvalakas\b/i, "epic_valakas"],
 ];
-const adenaFormatter = new Intl.NumberFormat("en", {
-  maximumFractionDigits: 6,
-  useGrouping: false,
-});
-
 function safeText(value, limit) {
   if (typeof value !== "string") return "";
   const trimmed = value.trim();
@@ -72,16 +68,6 @@ function itemStyle(item) {
   return CATEGORY_STYLES[category];
 }
 
-function formatPrice(price) {
-  const amount = price?.amount;
-  if (price?.mode !== "fixed" || !Number.isSafeInteger(amount) || amount < 1)
-    return "Offers";
-  if (price.currency === "Adena")
-    return `${adenaFormatter.format(amount / 1_000_000)}KK Adena`;
-  if (price.currency === "GB") return `${amount} GB`;
-  return "Offers";
-}
-
 function formatItem(item) {
   const quantity =
     Number.isInteger(item.quantity) &&
@@ -108,7 +94,7 @@ function formatDiscordContact(contact, ownerUid) {
     : label;
 }
 
-function buildMarketplaceEmbed(listing) {
+function buildMarketplaceEmbed(listing, reducedFrom) {
   if (
     !listing ||
     !Object.hasOwn(LISTING_TYPES, listing.type) ||
@@ -137,8 +123,9 @@ function buildMarketplaceEmbed(listing) {
   const deal =
     listing.type === "trade"
       ? safeText(listing.tradeTerms, 500) || "Open to offers"
-      : formatPrice(listing.price);
-  lines.push(`**${dealLabel}** · ${deal}`);
+      : formatPrice(normalizePrice(listing.price));
+  const dealText = reducedFrom ? `~~${formatPrice(reducedFrom)}~~ → ${deal} · 📉 **Price reduced**` : deal;
+  lines.push(`**${dealLabel}** · ${dealText}`);
   const note = safeText(listing.description, 800);
   if (note) lines.push("", note);
   const description = lines.join("\n");

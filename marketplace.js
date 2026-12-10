@@ -7,6 +7,7 @@ const {
   SlashCommandBuilder,
 } = require("discord.js");
 const { buildMarketplaceEmbed } = require("./marketplace-embed");
+const { isPriceReduction, normalizePrice, samePrice } = require("./marketplace-price");
 
 const LISTINGS_PATH = "marketplaceListings";
 const SUBSCRIPTIONS_PATH = "discord_settings/marketplace";
@@ -125,46 +126,121 @@ function advanceCursor(subscription, listing) {
   return { ...subscription, cursor: { createdAt: listing.createdAt, listingIds: [...ids, listing.id] } };
 }
 
+function shouldEdit(subscription, listing) {
+  const post = subscription.posts?.[listing.id];
+  return Boolean(post?.messageId && listing.updatedAt >= post.updatedAt &&
+    (post.type !== listing.type || !samePrice(post.price, listing.price)));
+}
+
+function recordPost(subscription, listing, messageId) {
+  const { price, type, updatedAt } = listing;
+  return {
+    ...subscription,
+    posts: { ...subscription.posts, [listing.id]: { messageId, price, type, updatedAt } },
+  };
+}
+
+function updateSubscription(ref, subscriptionId, update) {
+  return ref.transaction((latest) => {
+    // A cold SDK cache can supply null first. Compare that value with the server before deciding.
+    if (latest === null) return null;
+    if (latest?.subscriptionId === subscriptionId) return update(latest);
+  });
+}
+
+async function editMarketplacePost(channel, ref, subscription, listing) {
+  const post = subscription.posts[listing.id];
+  const reducedFrom = listing.type === "sell" && post.type === "sell" && isPriceReduction(post.price, listing.price)
+    ? post.price : undefined;
+  try {
+    await channel.messages.edit(post.messageId, {
+      embeds: [buildMarketplaceEmbed(listing.record, reducedFrom)],
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error;
+    await updateSubscription(ref, subscription.subscriptionId, (latest) => {
+      if (latest.posts?.[listing.id]?.messageId !== post.messageId) return;
+      const posts = { ...latest.posts };
+      delete posts[listing.id];
+      return { ...latest, posts };
+    });
+    return;
+  }
+  await updateSubscription(ref, subscription.subscriptionId, (latest) => {
+    if (latest.posts?.[listing.id]?.messageId === post.messageId && shouldEdit(latest, listing)) {
+      return recordPost(latest, listing, post.messageId);
+    }
+  });
+}
+
 function listAnnouncements(records) {
   return Object.entries(records || {}).flatMap(([id, listing]) => {
     const embed = buildMarketplaceEmbed(listing);
-    return embed ? [{ id, createdAt: listing.createdAt, embed }] : [];
+    if (!embed) return [];
+    const { createdAt, type } = listing;
+    const updatedAt = Number.isSafeInteger(listing.updatedAt) ? listing.updatedAt : createdAt;
+    return [{
+      id, createdAt, updatedAt, type, embed, record: listing,
+      price: type === "trade" ? null : normalizePrice(listing.price),
+    }];
   }).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
 async function deliverMarketplaceListings({ client, db, announcements }) {
-  if (!announcements.length) return;
   const subscriptions = db.ref(SUBSCRIPTIONS_PATH);
   const records = (await subscriptions.get()).val() || {};
+  const activeIds = new Set(announcements.map(({ id }) => id));
   await Promise.all(Object.entries(records).map(async ([guildId, subscription]) => {
     if (!subscription?.channelId || !subscription.subscriptionId) return;
     const pending = announcements.filter((listing) => shouldSend(subscription, listing)).slice(0, MAX_BATCH);
-    if (!pending.length) return;
+    const edits = announcements.filter((listing) => shouldEdit(subscription, listing)).slice(0, MAX_BATCH);
+    const removed = Object.keys(subscription.posts || {}).filter((id) => !activeIds.has(id));
 
     try {
+      const ref = subscriptions.child(guildId);
+      if (removed.length) {
+        await updateSubscription(ref, subscription.subscriptionId, (latest) => {
+          const posts = { ...latest.posts };
+          for (const id of removed) {
+            if (posts[id]?.messageId === subscription.posts[id].messageId) delete posts[id];
+          }
+          return { ...latest, posts };
+        });
+      }
+      if (!pending.length && !edits.length) return;
+
       const channel = await client.channels.fetch(subscription.channelId, { force: true });
       if (!isMarketplaceChannel(channel, guildId) || missingBotPermissions(channel, client.user.id).length) {
         console.warn(`Marketplace channel ${subscription.channelId} cannot receive embeds.`);
         return;
       }
-      const ref = subscriptions.child(guildId);
       for (const listing of pending) {
         const current = (await ref.get()).val();
-        if (current?.subscriptionId !== subscription.subscriptionId) break;
+        if (current?.subscriptionId !== subscription.subscriptionId) return;
         if (!shouldSend(current, listing)) continue;
         const nonce = createHash("sha256").update(`${channel.id}:${listing.id}`).digest("hex").slice(0, 24);
-        await channel.send({
+        const message = await channel.send({
           embeds: [listing.embed],
           allowedMentions: { parse: [] },
           nonce,
           enforceNonce: true,
         });
-        await ref.transaction((latest) => {
-          // A cold SDK cache can supply null first. Compare that value with the server before deciding.
-          if (latest === null) return null;
-          if (latest?.subscriptionId !== subscription.subscriptionId || !shouldSend(latest, listing)) return;
-          return advanceCursor(latest, listing);
+        // Discord can return the first message for a retried nonce after the listing has changed.
+        const deliveredDescription = message.embeds?.[0]?.description;
+        if (deliveredDescription && deliveredDescription !== listing.embed.data.description) {
+          await channel.messages.edit(message.id, { embeds: [listing.embed], allowedMentions: { parse: [] } });
+        }
+        await updateSubscription(ref, subscription.subscriptionId, (latest) => {
+          if (shouldSend(latest, listing)) {
+            return recordPost(advanceCursor(latest, listing), listing, message.id);
+          }
         });
+      }
+      for (const listing of edits) {
+        const current = (await ref.get()).val();
+        if (current?.subscriptionId !== subscription.subscriptionId) return;
+        if (shouldEdit(current, listing)) await editMarketplacePost(channel, ref, current, listing);
       }
     } catch (error) {
       console.error(`Marketplace delivery failed for guild ${guildId}:`, error.code || error.name);
@@ -174,11 +250,12 @@ async function deliverMarketplaceListings({ client, db, announcements }) {
 
 function startMarketplaceDelivery({ client, db }) {
   const listings = db.ref(LISTINGS_PATH);
-  let announcements = [];
+  let announcements;
   let pending = false;
   let running = false;
 
   async function deliver() {
+    if (!announcements) return;
     if (running) {
       pending = true;
       return;
