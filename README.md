@@ -38,6 +38,8 @@ Each new **Sell**, **Buy**, or **Trade** listing gets an embed with its items, q
 price or trade terms, notes, contact details, and a link to the Marketplace. The feed uses the existing
 boss emojis and colors for recognized epics and separate styles for weapons, armor, jewelry, and other items.
 Mixed-category lots use a neutral accent with an emoji beside each item.
+The Discord contact links to the user's profile when the listing includes a profile URL, a user ID,
+or a username from a Discord-linked account.
 
 The feed starts with listings published after the subscription is enabled. It saves delivery progress
 in Firebase so it can pick up outstanding listings after a restart. Only new listings trigger a Discord
