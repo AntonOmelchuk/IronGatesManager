@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "register": "node deploy-commands.js",
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test"
   },
   "dependencies": {
     "discord.js": "^14.14.1",

@@ -1,0 +1,152 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { ChannelType, PermissionFlagsBits } = require("discord.js");
+const commands = require("../commands");
+const { EVENT_EMOJIS, EPIC_COLORS } = require("../event-style");
+const { buildMarketplaceEmbed } = require("../marketplace-embed");
+const { deliverMarketplaceListings, handleMarketplaceCommand, listAnnouncements } = require("../marketplace");
+
+const createdAt = 1_768_000_000_000;
+
+function listing(overrides = {}) {
+  return {
+    type: "sell",
+    createdAt,
+    items: { 0: { category: "weapon", name: "Draconic Bow", enchant: 4, quantity: 2 } },
+    price: { mode: "fixed", currency: "Adena", amount: 40_000_001 },
+    contacts: { game: "Trader", discord: "trader", telegram: "@trader" },
+    ...overrides,
+  };
+}
+
+function fixture() {
+  const saved = {
+    guild: { channelId: "channel", enabledAt: createdAt - 1, subscriptionId: "subscription" },
+  };
+  const posts = [];
+  const channel = {
+    id: "channel",
+    guildId: "guild",
+    type: ChannelType.GuildText,
+    permissionsFor: () => ({ has: () => true }),
+    send: async (message) => posts.push(message),
+  };
+  const client = { user: { id: "bot" }, channels: { fetch: async () => channel } };
+  const db = {
+    ref(path) {
+      assert.equal(path, "discord_settings/marketplace");
+      return {
+        get: async () => ({ val: () => structuredClone(saved) }),
+        child: (guild) => ({
+          get: async () => ({ val: () => structuredClone(saved[guild]) }),
+          transaction: async (update) => {
+            if (update(null) === undefined) return;
+            const next = update(saved[guild]);
+            if (next !== undefined) saved[guild] = next;
+          },
+          remove: async () => { delete saved[guild]; },
+        }),
+      };
+    },
+  };
+  return { client, db, channel, saved, posts };
+}
+
+test("one slash command list contains the existing commands and marketplace channel controls", () => {
+  const market = commands.find((command) => command.name === "marketplace");
+  assert.equal(commands.length, 7);
+  assert.equal(market.default_member_permissions, String(PermissionFlagsBits.ManageChannels));
+  assert.deepEqual(market.options.map((option) => option.name), ["subscribe", "status", "unsubscribe"]);
+  assert.deepEqual(market.options[0].options[0].channel_types, [ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+  assert.equal(commands.find((command) => command.name === "alerts").options[0].name, "mode");
+});
+
+test("embeds match Marketplace fields, category colors, and existing epic presets", () => {
+  const sell = buildMarketplaceEmbed(listing()).toJSON();
+  assert.equal(sell.color, 0xfb7185);
+  assert.match(sell.description, /Draconic Bow \+4 ×2/);
+  assert.equal(sell.fields[0].value, "40.000001KK Adena");
+  assert.match(sell.fields[1].value, /Nickname.*Trader/);
+  const buy = buildMarketplaceEmbed(listing({
+    type: "buy",
+    items: [{ category: "epic", catalogId: "epic_queen_ant", name: "Ring of Queen Ant", quantity: 1 }],
+    price: { mode: "fixed", currency: "GB", amount: 2 },
+  })).toJSON();
+  assert.match(buy.title, new RegExp(EVENT_EMOJIS.qa));
+  assert.equal(buy.color, Number.parseInt(EPIC_COLORS.QueenAnt.slice(1), 16));
+  assert.deepEqual(buy.fields[0], { name: "Budget", value: "2 GB" });
+  const manualEpic = buildMarketplaceEmbed(listing({
+    items: [{ category: "epic", name: "Ring of Baium" }],
+  })).toJSON();
+  assert.match(manualEpic.title, new RegExp(EVENT_EMOJIS.baium));
+  const trade = buildMarketplaceEmbed(listing({
+    type: "trade",
+    items: [{ name: "Armor", category: "armor" }, { name: "Ring", category: "jewelry" }],
+    tradeTerms: "Your offers",
+  })).toJSON();
+  assert.equal(trade.color, 0x64748b);
+  assert.match(trade.description, /🛡️ Armor\n💎 Ring/);
+  assert.deepEqual(trade.fields[0], { name: "Looking for", value: "Your offers" });
+  assert.equal(buildMarketplaceEmbed({ type: "other" }), null);
+});
+
+test("subscription preserves its cursor when reselected, requires guild permissions, and supports removal", async () => {
+  const { client, db, saved, channel } = fixture();
+  let reply;
+  let action = "subscribe";
+  let permitted = false;
+  const interaction = {
+    guildId: "guild",
+    client,
+    user: { id: "member" },
+    memberPermissions: { has: () => permitted },
+    options: { getSubcommand: () => action, getChannel: () => channel },
+    editReply: async (content) => { reply = content; },
+  };
+  await handleMarketplaceCommand(interaction, { db, timestamp: createdAt });
+  assert.match(reply, /Manage Channels/);
+  permitted = true;
+  saved.guild.cursor = { createdAt, listingIds: ["a"] };
+  await handleMarketplaceCommand(interaction, { db, timestamp: createdAt });
+  assert.deepEqual(saved.guild.cursor.listingIds, ["a"]);
+  action = "status";
+  await handleMarketplaceCommand(interaction, { db });
+  assert.match(reply, /<#channel>/);
+  action = "unsubscribe";
+  await handleMarketplaceCommand(interaction, { db });
+  assert.equal(saved.guild, undefined);
+});
+
+test("only new listings are sent, including separate listings with the same publication time", async () => {
+  const { client, db, posts, saved } = fixture();
+  const run = (records) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements(records) });
+  const original = listing({ description: "@everyone <@123>" });
+  await run({ old: listing({ createdAt: createdAt - 1 }), z: original });
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].allowedMentions, { parse: [] });
+  assert.equal(posts[0].enforceNonce, true);
+  assert.doesNotMatch(posts[0].embeds[0].toJSON().description, /@everyone|<@123>/);
+  await run({ z: { ...original, publishedAt: createdAt + 10 }, a: listing() });
+  assert.equal(posts.length, 2);
+  assert.deepEqual(saved.guild.cursor, { createdAt, listingIds: ["z", "a"] });
+  await run({ z: original, a: listing() });
+  assert.equal(posts.length, 2);
+});
+
+test("a failed send leaves a listing pending and retries it with the same nonce", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { client, db, posts, saved, channel } = fixture();
+  const send = channel.send;
+  let firstNonce;
+  channel.send = async (message) => {
+    channel.send = send;
+    firstNonce = message.nonce;
+    throw new Error("Temporary send failure");
+  };
+  const announcements = listAnnouncements({ listing: listing() });
+  await deliverMarketplaceListings({ client, db, announcements });
+  assert.equal(saved.guild.cursor, undefined);
+  await deliverMarketplaceListings({ client, db, announcements });
+  assert.equal(posts[0].nonce, firstNonce);
+  assert.deepEqual(saved.guild.cursor.listingIds, ["listing"]);
+});
