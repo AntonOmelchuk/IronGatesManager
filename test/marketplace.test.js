@@ -24,12 +24,14 @@ function fixture() {
     guild: { channelId: "channel", enabledAt: createdAt - 1, subscriptionId: "subscription" },
   };
   const posts = [];
+  const edits = [];
   const channel = {
     id: "channel",
     guildId: "guild",
     type: ChannelType.GuildText,
     permissionsFor: () => ({ has: () => true }),
-    send: async (message) => posts.push(message),
+    send: async (message) => ({ id: `message-${posts.push(message)}` }),
+    messages: { edit: async (id, message) => edits.push({ id, message }) },
   };
   const client = { user: { id: "bot" }, channels: { fetch: async () => channel } };
   const db = {
@@ -49,7 +51,7 @@ function fixture() {
       };
     },
   };
-  return { client, db, channel, saved, posts };
+  return { client, db, channel, saved, posts, edits };
 }
 
 test("one slash command list contains the existing commands and marketplace channel controls", () => {
@@ -67,11 +69,11 @@ test("embeds match Marketplace fields, category colors, and existing epic preset
   assert.match(sell.title, /Sell · Draconic Bow \+4 ×2/);
   assert.doesNotMatch(sell.description, /Draconic Bow/);
   assert.equal(sell.url, "https://iron-gates.vercel.app/alliance/marketplace");
-  assert.equal(sell.description, "**💰 Lot price** · 40.000001KK Adena");
+  assert.equal(sell.description, "**💰 Price** · 40.000001KK Adena");
   assert.equal(sell.fields[0].name, "📇 Contacts");
   assert.match(sell.fields[0].value, /Nickname.*Trader/);
   const negotiable = buildMarketplaceEmbed(listing({ price: { mode: "negotiable" } })).toJSON();
-  assert.equal(negotiable.description, "**💰 Lot price** · Offers");
+  assert.equal(negotiable.description, "**💰 Price** · Offers");
   const buy = buildMarketplaceEmbed(listing({
     type: "buy",
     items: [{ category: "epic", catalogId: "epic_queen_ant", name: "Ring of Queen Ant", quantity: 1 }],
@@ -79,7 +81,7 @@ test("embeds match Marketplace fields, category colors, and existing epic preset
   })).toJSON();
   assert.match(buy.title, new RegExp(EVENT_EMOJIS.qa));
   assert.equal(buy.color, Number.parseInt(EPIC_COLORS.QueenAnt.slice(1), 16));
-  assert.equal(buy.description, "**💰 Budget** · 2 GB");
+  assert.equal(buy.description, "**💰 Price** · 2 GB");
   const manualEpic = buildMarketplaceEmbed(listing({
     items: [{ category: "epic", name: "Ring of Baium" }],
   })).toJSON();
@@ -199,4 +201,67 @@ test("a failed send leaves a listing pending and retries it with the same nonce"
   await deliverMarketplaceListings({ client, db, announcements });
   assert.equal(posts[0].nonce, firstNonce);
   assert.deepEqual(saved.guild.cursor.listingIds, ["listing"]);
+});
+
+test("refresh is silent and a price drop edits the same Discord post", async () => {
+  const { client, db, posts, saved, edits } = fixture();
+  const run = (record) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements({ lot: record }) });
+  const original = listing({ price: { mode: "fixed", currency: "GB", amount: 7 } });
+  await run(original);
+  assert.equal(saved.guild.posts.lot.messageId, "message-1");
+  await run({ ...original, updatedAt: createdAt + 1, publishedAt: createdAt + 1 });
+  assert.equal(edits.length, 0);
+
+  const reduced = { ...original, updatedAt: createdAt + 2, price: { ...original.price, amount: 6 } };
+  await run(reduced);
+  assert.equal(posts.length, 1);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].id, "message-1");
+  assert.equal(edits[0].message.embeds[0].toJSON().description, "**💰 Price** · ~~7 GB~~ → 6 GB · 📉 **Price reduced**");
+  await run(reduced);
+  assert.equal(edits.length, 1);
+
+  await run({ ...reduced, updatedAt: createdAt + 3, price: { ...original.price, amount: 8 } });
+  assert.equal(edits[1].message.embeds[0].toJSON().description, "**💰 Price** · 8 GB");
+  assert.equal(saved.guild.posts.lot.price.amount, 8);
+});
+
+test("only sale reductions are highlighted, and currency changes compare the equivalent Adena", async () => {
+  const { client, db, edits } = fixture();
+  const run = (records) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements(records) });
+  const gb = { mode: "fixed", currency: "GB", amount: 1 };
+  const equivalent = { mode: "fixed", currency: "Adena", amount: 500_000_000 };
+  const decrease = { ...equivalent, amount: 400_000_000 };
+  await run({ sell: listing({ price: gb }), buy: listing({ type: "buy", price: gb }) });
+  await run({ sell: listing({ price: equivalent, updatedAt: createdAt + 1 }) });
+  assert.equal(edits[0].message.embeds[0].toJSON().description, "**💰 Price** · 500KK Adena");
+  await run({ sell: listing({ price: decrease, updatedAt: createdAt + 2 }) });
+  assert.match(edits[1].message.embeds[0].toJSON().description, /500KK Adena~~ → 400KK Adena · 📉/);
+
+  const buyFixture = fixture();
+  const runBuy = (record) => deliverMarketplaceListings({
+    client: buyFixture.client, db: buyFixture.db, announcements: listAnnouncements({ buy: record }),
+  });
+  await runBuy(listing({ type: "buy", price: gb }));
+  await runBuy(listing({ type: "buy", price: decrease, updatedAt: createdAt + 1 }));
+  assert.equal(buyFixture.edits[0].message.embeds[0].toJSON().description, "**💰 Price** · 400KK Adena");
+});
+
+test("legacy and deleted Discord posts are never reposted on price edits", async () => {
+  const { client, db, channel, posts, saved, edits } = fixture();
+  const run = (records) => deliverMarketplaceListings({ client, db, announcements: listAnnouncements(records) });
+  saved.guild.cursor = { createdAt, listingIds: ["legacy"] };
+  await run({ legacy: listing({ price: null, updatedAt: createdAt + 1 }) });
+  assert.equal(posts.length, 0);
+  const addedAt = createdAt + 2;
+  await run({ tracked: listing({ createdAt: addedAt }) });
+  channel.messages.edit = async () => {
+    throw Object.assign(new Error("Unknown Message"), { code: RESTJSONErrorCodes.UnknownMessage });
+  };
+  const repriced = listing({ createdAt: addedAt, updatedAt: addedAt + 1, price: null });
+  await run({ tracked: repriced });
+  await run({ tracked: repriced });
+  assert.equal(posts.length, 1);
+  assert.equal(edits.length, 0);
+  assert.equal(saved.guild.posts.tracked, undefined);
 });
