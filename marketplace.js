@@ -148,6 +148,29 @@ function updateSubscription(ref, subscriptionId, update) {
   });
 }
 
+function forgetPost(ref, subscriptionId, listingId, messageId) {
+  return updateSubscription(ref, subscriptionId, (latest) => {
+    if (latest.posts?.[listingId]?.messageId !== messageId) return;
+    const posts = { ...latest.posts };
+    delete posts[listingId];
+    return { ...latest, posts };
+  });
+}
+
+async function deleteMarketplacePost(db, channel, ref, subscriptionId, listingId) {
+  const current = (await ref.get()).val();
+  const messageId = current?.posts?.[listingId]?.messageId;
+  if (current?.subscriptionId !== subscriptionId || !messageId) return;
+  // A listing can be absent from the rendered snapshot if its data is invalid.
+  if ((await db.ref(LISTINGS_PATH).child(listingId).get()).exists()) return;
+  try {
+    await channel.messages.delete(messageId);
+  } catch (error) {
+    if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error;
+  }
+  await forgetPost(ref, subscriptionId, listingId, messageId);
+}
+
 async function editMarketplacePost(channel, ref, subscription, listing) {
   const post = subscription.posts[listing.id];
   const reducedFrom = listing.type === "sell" && post.type === "sell" && isPriceReduction(post.price, listing.price)
@@ -159,12 +182,7 @@ async function editMarketplacePost(channel, ref, subscription, listing) {
     });
   } catch (error) {
     if (error.code !== RESTJSONErrorCodes.UnknownMessage) throw error;
-    await updateSubscription(ref, subscription.subscriptionId, (latest) => {
-      if (latest.posts?.[listing.id]?.messageId !== post.messageId) return;
-      const posts = { ...latest.posts };
-      delete posts[listing.id];
-      return { ...latest, posts };
-    });
+    await forgetPost(ref, subscription.subscriptionId, listing.id, post.messageId);
     return;
   }
   await updateSubscription(ref, subscription.subscriptionId, (latest) => {
@@ -195,23 +213,22 @@ async function deliverMarketplaceListings({ client, db, announcements }) {
     if (!subscription?.channelId || !subscription.subscriptionId) return;
     const pending = announcements.filter((listing) => shouldSend(subscription, listing)).slice(0, MAX_BATCH);
     const edits = announcements.filter((listing) => shouldEdit(subscription, listing)).slice(0, MAX_BATCH);
-    const removed = Object.keys(subscription.posts || {}).filter((id) => !activeIds.has(id));
+    const removed = Object.keys(subscription.posts || {}).filter((id) => !activeIds.has(id)).slice(0, MAX_BATCH);
+    if (!pending.length && !edits.length && !removed.length) return;
 
     try {
       const ref = subscriptions.child(guildId);
-      if (removed.length) {
-        await updateSubscription(ref, subscription.subscriptionId, (latest) => {
-          const posts = { ...latest.posts };
-          for (const id of removed) {
-            if (posts[id]?.messageId === subscription.posts[id].messageId) delete posts[id];
-          }
-          return { ...latest, posts };
-        });
+      const channel = await client.channels.fetch(subscription.channelId, { force: true });
+      if (!isMarketplaceChannel(channel, guildId)) return;
+      for (const id of removed) {
+        try {
+          await deleteMarketplacePost(db, channel, ref, subscription.subscriptionId, id);
+        } catch (error) {
+          console.error(`Marketplace removal failed for guild ${guildId}, lot ${id}:`, error.code || error.name);
+        }
       }
       if (!pending.length && !edits.length) return;
-
-      const channel = await client.channels.fetch(subscription.channelId, { force: true });
-      if (!isMarketplaceChannel(channel, guildId) || missingBotPermissions(channel, client.user.id).length) {
+      if (missingBotPermissions(channel, client.user.id).length) {
         console.warn(`Marketplace channel ${subscription.channelId} cannot receive embeds.`);
         return;
       }

@@ -7,9 +7,10 @@ const adenaFormatter = new Intl.NumberFormat("en", {
 function normalizePrice(price) {
   if (
     price?.mode !== "fixed" ||
-    !Number.isSafeInteger(price.amount) ||
-    price.amount < 1 ||
-    (price.currency !== "Adena" && price.currency !== "GB")
+    !(price.currency === "Adena"
+      ? Number.isSafeInteger(price.amount) && price.amount >= 1
+      : price.currency === "GB" && Number.isFinite(price.amount) &&
+        price.amount >= 0.01 && price.amount <= Number.MAX_SAFE_INTEGER)
   ) {
     return null;
   }
@@ -29,8 +30,9 @@ function samePrice(previous, current) {
 }
 
 function adenaAmount(price) {
-  const amount = BigInt(price.amount);
-  return price.currency === "GB" ? amount * ADENA_PER_GB : amount;
+  if (price.currency === "Adena") return BigInt(price.amount);
+  const [whole, fraction = "0"] = String(price.amount).split(".");
+  return BigInt(whole) * ADENA_PER_GB + BigInt(fraction) * ADENA_PER_GB / (10n ** BigInt(fraction.length));
 }
 
 function isPriceReduction(previous, current) {
