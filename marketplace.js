@@ -3,6 +3,7 @@ const {
   ChannelType,
   InteractionContextType,
   PermissionFlagsBits,
+  RESTJSONErrorCodes,
   SlashCommandBuilder,
 } = require("discord.js");
 const { buildMarketplaceEmbed } = require("./marketplace-embed");
@@ -13,9 +14,9 @@ const RETRY_MS = 30_000;
 const MAX_BATCH = 10;
 const CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement];
 const REQUIRED_PERMISSIONS = [
-  PermissionFlagsBits.ViewChannel,
-  PermissionFlagsBits.SendMessages,
-  PermissionFlagsBits.EmbedLinks,
+  [PermissionFlagsBits.ViewChannel, "View Channel"],
+  [PermissionFlagsBits.SendMessages, "Send Messages"],
+  [PermissionFlagsBits.EmbedLinks, "Embed Links"],
 ];
 
 const marketplaceCommand = new SlashCommandBuilder()
@@ -38,9 +39,30 @@ const marketplaceCommand = new SlashCommandBuilder()
     .setName("unsubscribe")
     .setDescription("Turn off marketplace notifications for this server"));
 
-function canPost(channel, guildId, botId) {
-  return Boolean(channel && channel.guildId === guildId && CHANNEL_TYPES.includes(channel.type) &&
-    channel.permissionsFor?.(botId)?.has(REQUIRED_PERMISSIONS));
+function isMarketplaceChannel(channel, guildId) {
+  return channel?.guildId === guildId && CHANNEL_TYPES.includes(channel.type);
+}
+
+function missingBotPermissions(channel, botId) {
+  const permissions = channel.permissionsFor?.(botId);
+  return REQUIRED_PERMISSIONS.filter(([flag]) => !permissions?.has(flag)).map(([, label]) => label);
+}
+
+async function resolveSubscriptionChannel(interaction, channelId) {
+  try {
+    return { channel: await interaction.client.channels.fetch(channelId, { force: true }) };
+  } catch (error) {
+    if (error.code === RESTJSONErrorCodes.MissingAccess || error.code === RESTJSONErrorCodes.MissingPermissions) {
+      return {
+        problem: `The bot cannot access <#${channelId}>. In **Edit Channel → Permissions**, give the bot role ` +
+          "**View Channel**, **Send Messages**, and **Embed Links**, then run `/marketplace subscribe` again.",
+      };
+    }
+    if (error.code === RESTJSONErrorCodes.UnknownChannel) {
+      return { problem: "That channel is no longer available. Choose another text or announcement channel." };
+    }
+    throw error;
+  }
 }
 
 async function handleMarketplaceCommand(interaction, { db, timestamp }) {
@@ -53,9 +75,17 @@ async function handleMarketplaceCommand(interaction, { db, timestamp }) {
   try {
     if (action === "subscribe") {
       const selected = interaction.options.getChannel("channel", true);
-      const channel = await interaction.client.channels.fetch(selected.id, { force: true });
-      if (!canPost(channel, interaction.guildId, interaction.client.user.id)) {
-        return interaction.editReply("Choose a channel where the bot can view, send messages, and embed links.");
+      const { channel, problem } = await resolveSubscriptionChannel(interaction, selected.id);
+      if (problem) return interaction.editReply(problem);
+      if (!isMarketplaceChannel(channel, interaction.guildId)) {
+        return interaction.editReply("Choose a text or announcement channel in this server.");
+      }
+      const missing = missingBotPermissions(channel, interaction.client.user.id);
+      if (missing.length) {
+        return interaction.editReply(
+          `Give the bot role **${missing.join("**, **")}** in <#${channel.id}> and run ` +
+          "`/marketplace subscribe` again.",
+        );
       }
       if (!channel.permissionsFor(interaction.user.id)?.has(PermissionFlagsBits.ViewChannel)) {
         return interaction.editReply("Choose a channel you can view.");
@@ -113,7 +143,7 @@ async function deliverMarketplaceListings({ client, db, announcements }) {
 
     try {
       const channel = await client.channels.fetch(subscription.channelId, { force: true });
-      if (!canPost(channel, guildId, client.user.id)) {
+      if (!isMarketplaceChannel(channel, guildId) || missingBotPermissions(channel, client.user.id).length) {
         console.warn(`Marketplace channel ${subscription.channelId} cannot receive embeds.`);
         return;
       }

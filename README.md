@@ -30,6 +30,10 @@ Run `/marketplace subscribe` and select a text or announcement channel. Each ser
 one destination independently of its event alerts. The bot needs **View Channel**, **Send Messages**,
 and **Embed Links** in that channel.
 
+If Discord reports **Missing Access (`50001`)**, open **Edit Channel → Permissions** and check those
+permissions for the bot's role. For a channel synced to a category, check the category permissions too.
+Run `/marketplace subscribe` again after updating access.
+
 Each new **Sell**, **Buy**, or **Trade** listing gets an embed with its items, quantities, enchant levels,
 price or trade terms, notes, contact details, and a link to the Marketplace. The feed uses the existing
 boss emojis and colors for recognized epics and separate styles for weapons, armor, jewelry, and other items.

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { ChannelType, PermissionFlagsBits } = require("discord.js");
+const { ChannelType, PermissionFlagsBits, RESTJSONErrorCodes } = require("discord.js");
 const commands = require("../commands");
 const { EVENT_EMOJIS, EPIC_COLORS } = require("../event-style");
 const { buildMarketplaceEmbed } = require("../marketplace-embed");
@@ -115,6 +115,38 @@ test("subscription preserves its cursor when reselected, requires guild permissi
   action = "unsubscribe";
   await handleMarketplaceCommand(interaction, { db });
   assert.equal(saved.guild, undefined);
+});
+
+test("a channel with missing Discord access gets a permission hint and keeps the existing subscription", async () => {
+  const { client, db, saved, channel } = fixture();
+  saved.guild.channelId = "previous";
+  const interaction = {
+    guildId: "guild",
+    client,
+    user: { id: "member" },
+    memberPermissions: { has: () => true },
+    options: { getSubcommand: () => "subscribe", getChannel: () => channel },
+    editReply: async (content) => content,
+  };
+  client.channels.fetch = async () => {
+    throw Object.assign(new Error("Missing Access"), { code: RESTJSONErrorCodes.MissingAccess });
+  };
+  const unavailable = await handleMarketplaceCommand(interaction, { db, timestamp: createdAt });
+  assert.match(unavailable, /cannot access <#channel>/);
+  assert.match(unavailable, /View Channel.*Send Messages.*Embed Links/);
+  assert.equal(saved.guild.channelId, "previous");
+
+  client.channels.fetch = async () => channel;
+  channel.permissionsFor = () => ({ has: (flag) => flag !== PermissionFlagsBits.EmbedLinks });
+  const missing = await handleMarketplaceCommand(interaction, { db, timestamp: createdAt });
+  assert.match(missing, /\*\*Embed Links\*\*/);
+  assert.doesNotMatch(missing, /View Channel|Send Messages/);
+  assert.equal(saved.guild.channelId, "previous");
+
+  channel.permissionsFor = () => ({ has: () => true });
+  const success = await handleMarketplaceCommand(interaction, { db, timestamp: createdAt });
+  assert.match(success, /will be sent to <#channel>/);
+  assert.equal(saved.guild.channelId, "channel");
 });
 
 test("only new listings are sent, including separate listings with the same publication time", async () => {
