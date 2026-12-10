@@ -64,9 +64,14 @@ test("one slash command list contains the existing commands and marketplace chan
 test("embeds match Marketplace fields, category colors, and existing epic presets", () => {
   const sell = buildMarketplaceEmbed(listing()).toJSON();
   assert.equal(sell.color, 0xfb7185);
-  assert.match(sell.description, /Draconic Bow \+4 ×2/);
-  assert.equal(sell.fields[0].value, "40.000001KK Adena");
-  assert.match(sell.fields[1].value, /Nickname.*Trader/);
+  assert.match(sell.title, /Sell · Draconic Bow \+4 ×2/);
+  assert.doesNotMatch(sell.description, /Draconic Bow/);
+  assert.equal(sell.url, "https://iron-gates.vercel.app/alliance/marketplace");
+  assert.equal(sell.description, "**💰 Lot price** · 40.000001KK Adena");
+  assert.equal(sell.fields[0].name, "📇 Contacts");
+  assert.match(sell.fields[0].value, /Nickname.*Trader/);
+  const negotiable = buildMarketplaceEmbed(listing({ price: { mode: "negotiable" } })).toJSON();
+  assert.equal(negotiable.description, "**💰 Lot price** · Offers");
   const buy = buildMarketplaceEmbed(listing({
     type: "buy",
     items: [{ category: "epic", catalogId: "epic_queen_ant", name: "Ring of Queen Ant", quantity: 1 }],
@@ -74,7 +79,7 @@ test("embeds match Marketplace fields, category colors, and existing epic preset
   })).toJSON();
   assert.match(buy.title, new RegExp(EVENT_EMOJIS.qa));
   assert.equal(buy.color, Number.parseInt(EPIC_COLORS.QueenAnt.slice(1), 16));
-  assert.deepEqual(buy.fields[0], { name: "Budget", value: "2 GB" });
+  assert.equal(buy.description, "**💰 Budget** · 2 GB");
   const manualEpic = buildMarketplaceEmbed(listing({
     items: [{ category: "epic", name: "Ring of Baium" }],
   })).toJSON();
@@ -86,8 +91,21 @@ test("embeds match Marketplace fields, category colors, and existing epic preset
   })).toJSON();
   assert.equal(trade.color, 0x64748b);
   assert.match(trade.description, /🛡️ Armor\n💎 Ring/);
-  assert.deepEqual(trade.fields[0], { name: "Looking for", value: "Your offers" });
+  assert.match(trade.description, /\*\*🤝 Looking for\*\* · Your offers/);
   assert.equal(buildMarketplaceEmbed({ type: "other" }), null);
+});
+
+test("Discord contact uses the profile ID or linked account and leaves guest usernames as text", () => {
+  const ownerUid = "123456789012345678";
+  const otherId = "987654321098765432";
+  const contact = (discord, uid = ownerUid) =>
+    buildMarketplaceEmbed(listing({ ownerUid: uid, contacts: { discord } })).toJSON().fields[0].value;
+  assert.equal(contact("Trader#1234"), `**Discord** · [Trader#1234](https://discord.com/users/${ownerUid})`);
+  assert.equal(contact(otherId, "anon"), `**Discord** · [${otherId}](https://discord.com/users/${otherId})`);
+  const otherProfile = `https://discord.com/users/${otherId}`;
+  assert.equal(contact(otherProfile), `**Discord** · [${otherProfile}](${otherProfile})`);
+  assert.equal(contact("Trader", "anonymous-owner"), "**Discord** · Trader");
+  assert.match(contact("[Trader](https://example.org)"), /\\\[Trader\]/);
 });
 
 test("subscription preserves its cursor when reselected, requires guild permissions, and supports removal", async () => {
