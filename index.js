@@ -738,6 +738,13 @@ client.on("interactionCreate", async (interaction) => {
           value: "Subscribe a channel to new marketplace listings, check its status, or unsubscribe *(Admins/Mods only)*.",
         },
         {
+          name: "📸 `/schedule`",
+          value:
+            "Manage where website schedule screenshots are posted *(Manage Channels required)*.\n" +
+            "• `/schedule set-channel`: Use the current channel. Screenshots include an @everyone mention.\n" +
+            "• `/schedule disable`: Stop website screenshot publishing for this server.",
+        },
+        {
           name: "🏆 `/top`",
           value: "Shows the Top 10 PvP leaderboard of Iron Gates clan members.",
         },
