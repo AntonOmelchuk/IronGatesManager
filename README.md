@@ -83,3 +83,13 @@ npm test
 The Marketplace integration reads `marketplaceListings` and stores each server's selected channel and
 delivery progress under `discord_settings/marketplace/<guildId>`. Event alert settings are in
 `discord_settings/guilds/<guildId>`.
+
+### Schedule screenshots
+
+Run `/schedule set-channel` in the server's destination text channel. This
+requires **Manage Channels**. The bot needs **View Channel**, **Send Messages**,
+**Attach Files**, and **Mention @everyone, @here, and All Roles** in that channel.
+
+Website users who can post there can use **Send to Discord** on Schedule.
+Each screenshot includes an `@everyone` mention. Use `/schedule disable`
+to stop publishing from the website on that server.
