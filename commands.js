@@ -4,6 +4,16 @@ const { marketplaceCommand } = require("./marketplace");
 const commands = [
   marketplaceCommand,
   new SlashCommandBuilder()
+    .setName("schedule")
+    .setDescription("Configure alliance schedule screenshots")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+    .addSubcommand((command) =>
+      command.setName("set-channel").setDescription("Use this text channel for screenshots"),
+    )
+    .addSubcommand((command) =>
+      command.setName("disable").setDescription("Turn off website screenshot publishing"),
+    ),
+  new SlashCommandBuilder()
     .setName("alerts")
     .setDescription("Configure 30-minute event alerts in this channel")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)

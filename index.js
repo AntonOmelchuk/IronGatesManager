@@ -3,6 +3,8 @@ const {
   GatewayIntentBits,
   EmbedBuilder,
   MessageFlags,
+  ChannelType,
+  PermissionFlagsBits,
 } = require("discord.js");
 const admin = require("firebase-admin");
 const { registerCommands } = require("./deploy-commands");
@@ -381,6 +383,37 @@ client.on("interactionCreate", async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
   const { commandName } = interaction;
+
+  if (commandName === "schedule") {
+    if (!await safeDeferReply(interaction, { flags: MessageFlags.Ephemeral })) return;
+    if (!interaction.guildId || !interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) {
+      return interaction.editReply("You need Manage Channels to configure schedule publishing.");
+    }
+    const settings = db.ref("discord_settings/schedule").child(interaction.guildId);
+    try {
+      if (interaction.options.getSubcommand() === "disable") {
+        await settings.remove();
+        return interaction.editReply("Schedule publishing is disabled for this server.");
+      }
+      const channel = interaction.channel;
+      if (channel?.type !== ChannelType.GuildText || !channel.permissionsFor(client.user)?.has([
+        PermissionFlagsBits.ViewChannel,
+        PermissionFlagsBits.SendMessages,
+        PermissionFlagsBits.AttachFiles,
+        PermissionFlagsBits.MentionEveryone,
+      ])) {
+        return interaction.editReply({
+          content: "Use a text channel where I can view, send messages, attach files, and mention @everyone.",
+          allowedMentions: { parse: [] },
+        });
+      }
+      await settings.set({ channelId: channel.id });
+      return interaction.editReply("Schedule screenshots will be published in this channel.");
+    } catch (error) {
+      console.error("Schedule channel configuration failed:", error.code || error.name);
+      return interaction.editReply("Could not save the schedule channel. Try again later.");
+    }
+  }
 
   if (commandName === "marketplace") {
     const ok = await safeDeferReply(interaction, { flags: MessageFlags.Ephemeral });
