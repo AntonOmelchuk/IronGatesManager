@@ -46,10 +46,12 @@ const sentNotifications = new Set();
 // ----------------------------------------------------------------
 // DICTIONARIES FOR EVENT STYLING
 // ----------------------------------------------------------------
+const QUEEN_ANT_NAME = /\b(?:queen(?:[\s-]*ant)?|qa|aq|ant)\b/i;
+
 function getEventEmoji(title = "", type = "") {
   const text = `${title} ${type}`.toLowerCase();
 
-  if (text.includes("qa") || text.includes("queen") || text.includes("ant"))
+  if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
     return EVENT_EMOJIS.qa;
   if (text.includes("core")) return EVENT_EMOJIS.core;
   if (text.includes("orfen")) return EVENT_EMOJIS.orfen;
@@ -73,7 +75,7 @@ function getEventEmoji(title = "", type = "") {
 function getEventColor(title = "", type = "") {
   const text = `${title} ${type}`.toLowerCase();
 
-  if (text.includes("qa") || text.includes("queen") || text.includes("ant"))
+  if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
     return EPIC_COLORS.QueenAnt;
   if (text.includes("orfen")) return EPIC_COLORS.Orfen;
   if (text.includes("core")) return EPIC_COLORS.Core;
