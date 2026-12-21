@@ -61,7 +61,10 @@ function fixture() {
 
 test("one slash command list contains the existing commands and marketplace channel controls", () => {
   const market = commands.find((command) => command.name === "marketplace");
-  assert.equal(commands.length, 7);
+  assert.deepEqual(commands.map((command) => command.name).sort(),
+    ["alerts", "ally", "event", "help", "marketplace", "pvp", "schedule", "top"]);
+  const schedule = commands.find((command) => command.name === "schedule");
+  assert.deepEqual(schedule.options.map((option) => option.name), ["set-channel", "disable"]);
   assert.equal(market.default_member_permissions, String(PermissionFlagsBits.ManageChannels));
   assert.deepEqual(market.options.map((option) => option.name), ["subscribe", "status", "unsubscribe"]);
   assert.deepEqual(market.options[0].options[0].channel_types, [ChannelType.GuildText, ChannelType.GuildAnnouncement]);
