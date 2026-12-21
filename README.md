@@ -31,7 +31,9 @@ as the alliance website.
 Both automatic alerts and `/event` use the same event cards. Weekly clan halls follow their UTC
 `day` (Sunday = 0) and `time` in `regroups/events`. Optional `location` directions come from
 **Admin → Holdings**. A siege appears as **Regroup: Siege Aden** without changing the database key.
-Simultaneous events share one card, with directions labeled by hall.
+Simultaneous events share one card, with directions labeled by hall. Single castle-siege cards
+show the corresponding custom castle artwork hosted on Cloudflare R2. Grouped events retain the
+shared card without a potentially misleading individual thumbnail.
 
 **🔴 (Out prime)** uses the event start time. The window comes from `regroups/prime_time`, then
 the legacy `prime_time`, then 07:00–23:00 UTC. The start is inclusive and the end exclusive,

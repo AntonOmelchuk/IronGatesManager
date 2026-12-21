@@ -112,3 +112,16 @@ test("test delivery rejects expired, unauthorized, duplicate and invalid request
   assert.equal(f.status(), "cooldown");
   assert.equal(f.messages.length, 0);
 });
+
+test("single known siege has an individual thumbnail; mixed and non-siege events do not", () => {
+  const base = "https://pub-198cc158f5564f2b939d81cfb73add34.r2.dev/castles/";
+  const castle = (name) => parseEvent(`Siege: ${name}`, {
+    category: "siege", respawnTimestamp: at(9) / 1000,
+  });
+  for (const name of ["Gludio", "Dion", "Giran", "Oren", "Aden", "Innadril", "Goddard", "Rune", "Schuttgart"]) {
+    assert.equal(embed(castle(name)).thumbnail.url, base + name.toLowerCase() + ".webp");
+  }
+  assert.equal(embed(castle("Aden"), castle("Giran")).thumbnail, undefined);
+  assert.equal(embed(castle("Unknown")).thumbnail, undefined);
+  assert.equal(embed({ ...castle("Aden"), type: "ch" }).thumbnail, undefined);
+});

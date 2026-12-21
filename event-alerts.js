@@ -44,6 +44,21 @@ function getEventColor(title = "", type = "") {
   return "#F59E0B";
 }
 
+const CASTLES = new Set([
+  "gludio", "dion", "giran", "oren", "aden", "innadril", "goddard", "rune", "schuttgart",
+]);
+
+function castleThumbnail(event) {
+  if (event.type !== "siege") return null;
+  const name = event.title.trim().toLowerCase()
+    .replace(/^siege(?:\s*:\s*|\s+)/, "")
+    .replace(/^castle\s+/, "")
+    .replace(/\s+castle$/, "");
+  return CASTLES.has(name)
+    ? `https://pub-198cc158f5564f2b939d81cfb73add34.r2.dev/castles/${name}.webp`
+    : null;
+}
+
 function minutesUTC(value) {
   if (typeof value !== "string" || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(value)) return null;
   const [hour, minute] = value.split(":").map(Number);
@@ -91,7 +106,7 @@ function parseEvent(id, data, now = Date.now(), overrideMs) {
   return {
     id, timestampMs,
     title: String(name).trim().replace(/^siege\s*:\s*/i, "Siege "),
-    type: hall ? "ch" : data.type || data.category || "",
+    type: hall ? "ch" : data.category === "siege" ? "siege" : data.type || data.category || "",
     location: hall && typeof data.location === "string" ? data.location.trim().slice(0, 240) : "",
   };
 }
@@ -141,6 +156,10 @@ function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix, primeConfig) {
       },
     )
     .setTimestamp();
+
+  // A shared card must not imply that all simultaneous events are at one castle.
+  const thumbnail = eventsGroup.length === 1 ? castleThumbnail(primaryEvent) : null;
+  if (thumbnail) embed.setThumbnail(thumbnail);
 
   const locations = eventsGroup.filter((event) => event.location).map((event) => {
     const label = eventsGroup.length > 1 ? `**${escapeMarkdown(event.title)}** · ` : "";
