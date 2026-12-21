@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { ChannelType, PermissionFlagsBits, PermissionsBitField } = require("discord.js");
 const { sendAlertTest } = require("../alert-tests");
 const { buildGroupedEventEmbed, isEventInPrimeTime, parseEvent, readPrimeTime } = require("../event-alerts");
 
@@ -59,10 +60,15 @@ test("epic formatting keeps Queen Ant separate from Antharas and ignores unrelat
   assert.equal(ant.fields.length, 2);
 });
 
-function fixture({ role = "ADMIN", liveRole = role, createdAt = now, key = "hall" } = {}) {
+const guildId = "1488237199336935679";
+const channelId = "1502222366284185781";
+const messageUrl = `https://discord.com/channels/${guildId}/${channelId}/123456789012345678`;
+
+function fixture({ role = "ADMIN", liveRole = role, createdAt = now, key = "hall", channel = {} } = {}) {
   const uid = "123456789012345678";
   const messages = [];
-  const request = { id: "req", eventKey: key, startMs: at(23), createdAt, status: "pending", recipient: "ignore" };
+  const request = { id: "req", eventKey: key, startMs: at(23), createdAt, status: "pending",
+    channelId: "987654321098765432", guildId: "987654321098765431" };
   let current = request;
   const testRef = { transaction: async (fn) => {
     const next = fn(current);
@@ -78,25 +84,47 @@ function fixture({ role = "ADMIN", liveRole = role, createdAt = now, key = "hall
     once: async () => snapshotOf(prime),
     child: (key) => ({ once: async () => snapshotOf(path === "regroups/events" && key === "hall" ? hall : null) }),
   }) };
-  const client = { users: { fetch: async (id) => ({ send: async (message) => messages.push({ id, message }) }) } };
+  const client = { user: { id: "bot" }, channels: { fetch: async (id) => ({
+    id, guildId, type: ChannelType.GuildText,
+    permissionsFor: () => new PermissionsBitField([
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
+    ]),
+    send: async (message) => {
+      messages.push({ id, message });
+      return { url: messageUrl };
+    },
+    ...channel,
+  }) } };
   const recent = new Map();
   return { uid, messages, recent, run: () => sendAlertTest({ db, client, snapshot, recent, now }),
-    status: () => current.status };
+    status: () => current.status, url: () => current.messageUrl };
 }
 
-test("test delivery is claimed once, only DMs the admin, uses saved directions and suppresses mentions", async () => {
+test("tests use only the fixed channel, return a message link and suppress mentions and duplicates", async () => {
   const f = fixture();
   await Promise.all([f.run(), f.run()]);
   assert.equal(f.status(), "sent");
   assert.equal(f.messages.length, 1);
   const [{ id, message }] = f.messages;
-  assert.equal(id, f.uid);
+  assert.equal(id, channelId);
+  assert.equal(f.url(), messageUrl);
   assert.deepEqual(message.allowedMentions.parse, []);
   assert.equal(message.content, undefined);
   const card = message.embeds[0].toJSON();
   assert.match(card.author.name, /TEST/);
   assert.match(card.title, /Out prime/);
   assert.equal(card.fields[2].value, "Oren → North");
+});
+
+test("tests fail closed if the server, channel, type or permissions do not match", async () => {
+  for (const channel of [{ guildId: "other" }, { id: "other" }, { type: ChannelType.GuildForum },
+    { permissionsFor: () => new PermissionsBitField([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]) }]) {
+    const f = fixture({ channel });
+    await f.run();
+    assert.equal(f.status(), "channelUnavailable");
+    assert.equal(f.messages.length, 0);
+    assert.equal(f.url(), undefined);
+  }
 });
 
 test("test delivery rejects expired, unauthorized, duplicate and invalid requests", async () => {

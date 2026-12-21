@@ -26,7 +26,7 @@ as the alliance website.
 | `/ally` | Displays the current alliance roster image. | Server members who can use slash commands |
 | `/help` | Opens the command guide in a private reply. | Server members who can use slash commands |
 
-## Event alerts and private tests
+## Event alerts and test channel
 
 Both automatic alerts and `/event` use the same event cards. Weekly clan halls follow their UTC
 `day` (Sunday = 0) and `time` in `regroups/events`. Optional `location` directions come from
@@ -37,14 +37,18 @@ Simultaneous events share one card, with directions labeled by hall.
 the legacy `prime_time`, then 07:00–23:00 UTC. The start is inclusive and the end exclusive,
 including overnight windows. Prime-only subscriptions skip events outside the window.
 
-**Admin → Bot tests** on the website sends a test event card to the signed-in administrator's
-Discord DMs. Select a saved event and set a simulated UTC start within the next year. The test
-uses the normal embed builder with a TEST label, disables mentions, and leaves schedules,
-subscriptions and live alert delivery untouched. Allow DMs from the bot. No channel setup is required.
+**Admin → Bot tests** on the website sends a TEST card only to the designated Discord test
+channel. Select a saved event and set a simulated UTC start within the next year. The test
+uses the normal embed builder, disables mentions, and leaves schedules, subscriptions
+and live alerts untouched. The admin can open the delivered message from the website.
+
+Grant the bot **View Channel**, **Send Messages** and **Embed Links** in the test channel.
+The bot verifies both IDs in `alert-tests.js` and ignores routing fields in test requests.
+No alert subscription is needed. Anyone with access to the test channel can see these cards.
 
 The worker watches `users/<Discord ID>/botAlertTest` for ADMIN profiles only. It checks the current
-role again before sending, uses the profile key as the only destination and replaces each request
-with its delivery status. Pending requests expire after 30 seconds and tests are limited to one
+role again before sending and replaces each request with its delivery status and, on success,
+a message link. Pending requests expire after 30 seconds and tests are limited to one
 per five seconds per admin per process. Restrict writes to admin profiles in RTDB rules.
 
 ## Marketplace feed
