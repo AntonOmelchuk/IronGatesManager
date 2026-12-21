@@ -8,7 +8,10 @@ const {
 } = require("discord.js");
 const admin = require("firebase-admin");
 const { registerCommands } = require("./deploy-commands");
-const { EVENT_EMOJIS, EPIC_COLORS } = require("./event-style");
+const {
+  buildGroupedEventEmbed, isEventInPrimeTime, parseEvent, readPrimeTime,
+} = require("./event-alerts");
+const { startAlertTests } = require("./alert-tests");
 const { handleMarketplaceCommand, startMarketplaceDelivery } = require("./marketplace");
 require("dotenv").config();
 
@@ -36,185 +39,22 @@ const MEMBERS_PATH = "iron_gates_members";
 const EVENTS_PATH = "regroups/events";
 const ALLY_IMAGE_PATH = "images/ally";
 const DISCORD_GUILDS_CONFIG_PATH = "discord_settings/guilds";
-const PRIME_TIME_PATH = "prime_time";
 
 const LEAD_TIME_MINUTES = 30;
 
 // Deduplication tracker: stores `${guildId}_${eventId}_${timestampMs}`
 const sentNotifications = new Set();
 
-// ----------------------------------------------------------------
-// DICTIONARIES FOR EVENT STYLING
-// ----------------------------------------------------------------
-const QUEEN_ANT_NAME = /\b(?:queen(?:[\s-]*ant)?|qa|aq|ant)\b/i;
-
-function getEventEmoji(title = "", type = "") {
-  const text = `${title} ${type}`.toLowerCase();
-
-  if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
-    return EVENT_EMOJIS.qa;
-  if (text.includes("core")) return EVENT_EMOJIS.core;
-  if (text.includes("orfen")) return EVENT_EMOJIS.orfen;
-  if (text.includes("zaken")) return EVENT_EMOJIS.zaken;
-  if (text.includes("tezza") || text.includes("frintezza"))
-    return EVENT_EMOJIS.tezza;
-  if (text.includes("baium")) return EVENT_EMOJIS.baium;
-  if (text.includes("antharas")) return EVENT_EMOJIS.antharas;
-  if (text.includes("valakas")) return EVENT_EMOJIS.valakas;
-  if (text.includes("siege")) return EVENT_EMOJIS.siege;
-  if (text.includes("ch") || text.includes("hall")) return EVENT_EMOJIS.ch;
-  if (text.includes("mtb")) return EVENT_EMOJIS.mtb;
-  if (text.includes("ctb")) return EVENT_EMOJIS.ctb;
-  if (text.includes("ebc") || text.includes("dragon")) return EVENT_EMOJIS.ebc;
-  if (text.includes("dm") || text.includes("deathmatch"))
-    return EVENT_EMOJIS.dm;
-
-  return "🛡️";
-}
-
-function getEventColor(title = "", type = "") {
-  const text = `${title} ${type}`.toLowerCase();
-
-  if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
-    return EPIC_COLORS.QueenAnt;
-  if (text.includes("orfen")) return EPIC_COLORS.Orfen;
-  if (text.includes("core")) return EPIC_COLORS.Core;
-  if (text.includes("zaken")) return EPIC_COLORS.Zaken;
-  if (text.includes("baium")) return EPIC_COLORS.Baium;
-  if (text.includes("tezza") || text.includes("frintezza"))
-    return EPIC_COLORS.Frintezza;
-  if (text.includes("valakas")) return EPIC_COLORS.Valakas;
-  if (text.includes("antharas")) return EPIC_COLORS.Antharas;
-
-  return "#F59E0B";
-}
-
-// ----------------------------------------------------------------
-// PRIME TIME HELPER (UTC+0)
-// ----------------------------------------------------------------
-function parseTimeToMinutes(timeStr) {
-  if (!timeStr || typeof timeStr !== "string") return null;
-  const [h, m] = timeStr.split(":").map(Number);
-  if (isNaN(h) || isNaN(m)) return null;
-  return h * 60 + m;
-}
-
-function isEventInPrimeTime(eventTimestampMs, primeConfig) {
-  if (!primeConfig || !primeConfig.from || !primeConfig.to) return true;
-
-  const fromMin = parseTimeToMinutes(primeConfig.from);
-  const toMin = parseTimeToMinutes(primeConfig.to);
-  if (fromMin === null || toMin === null) return true;
-
-  const eventDate = new Date(eventTimestampMs);
-  const eventMin = eventDate.getUTCHours() * 60 + eventDate.getUTCMinutes();
-
-  // Normal window within the same UTC day (e.g. 07:00 - 23:00)
-  if (fromMin <= toMin) {
-    return eventMin >= fromMin && eventMin <= toMin;
-  }
-
-  // Overnight window crossing 00:00 UTC (e.g. 18:00 - 02:00)
-  return eventMin >= fromMin || eventMin <= toMin;
-}
-
-// ----------------------------------------------------------------
-// SHARED HELPER: PARSE UPCOMING EVENTS & BUILD EMBED
-// ----------------------------------------------------------------
 async function getUpcomingEventsList() {
-  const ref = db.ref(EVENTS_PATH);
-  const snapshot = await ref.once("value");
-
-  if (!snapshot.exists()) {
-    return null;
-  }
-
+  const snapshot = await db.ref(EVENTS_PATH).once("value");
+  if (!snapshot.exists()) return null;
+  const events = [];
   const now = Date.now();
-  const eventsList = [];
-
   snapshot.forEach((child) => {
-    const data = child.val();
-    if (!data) return;
-
-    let rawTime =
-      data.respawnTimestamp || data.timestamp || data.date || data.time;
-    let eventMs = Number(rawTime);
-
-    if (isNaN(eventMs)) {
-      eventMs = Date.parse(rawTime);
-    } else if (eventMs < 10000000000) {
-      eventMs *= 1000;
-    }
-
-    if (eventMs && eventMs >= now) {
-      eventsList.push({
-        id: child.key,
-        title:
-          data.event ||
-          data.title ||
-          data.name ||
-          data.eventName ||
-          child.key ||
-          "Event",
-        type: data.type || data.category || "",
-        timestampMs: eventMs,
-      });
-    }
+    const event = parseEvent(child.key, child.val(), now);
+    if (event && event.timestampMs >= now) events.push(event);
   });
-
-  eventsList.sort((a, b) => a.timestampMs - b.timestampMs);
-  return eventsList;
-}
-
-/**
- * Builds a single Embed for one or multiple simultaneous events.
- */
-function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix = "Regroup") {
-  const primaryEvent = eventsGroup[0];
-  const now = Date.now();
-  const unixSeconds = Math.floor(primaryEvent.timestampMs / 1000);
-
-  const totalSeconds = Math.max(
-    0,
-    Math.floor((primaryEvent.timestampMs - now) / 1000),
-  );
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-
-  const timeParts = [];
-  if (days > 0) timeParts.push(`${days}d`);
-  if (hours > 0 || days > 0) timeParts.push(`${hours}h`);
-  timeParts.push(`${minutes}m`);
-
-  const exactCountdown = timeParts.join(" ");
-  const emoji = getEventEmoji(primaryEvent.title, primaryEvent.type);
-  const color = getEventColor(primaryEvent.title, primaryEvent.type);
-
-  const joinedTitles = eventsGroup.map((e) => e.title).join(", ");
-  let fullTitle = `${emoji} ${customHeaderPrefix}: ${joinedTitles}`;
-
-  // Discord embed title max length is 256 chars
-  if (fullTitle.length > 256) {
-    fullTitle = `${fullTitle.slice(0, 253)}...`;
-  }
-
-  return new EmbedBuilder()
-    .setColor(color)
-    .setTitle(fullTitle)
-    .addFields(
-      {
-        name: "⏰ Start Time",
-        value: `<t:${unixSeconds}:F>`,
-        inline: true,
-      },
-      {
-        name: "⏳ Countdown",
-        value: `**${exactCountdown}** (<t:${unixSeconds}:R>)`,
-        inline: true,
-      },
-    )
-    .setTimestamp();
+  return events.sort((a, b) => a.timestampMs - b.timestampMs);
 }
 
 // ----------------------------------------------------------------
@@ -281,14 +121,8 @@ async function checkAndAnnounceUpcomingEvents() {
 
     if (windowEvents.length === 0) return;
 
-    // 3. Fetch prime time settings once if at least one guild uses "prime" mode
-    let primeConfig = null;
-    if (guildConfigs.some((cfg) => cfg.mode === "prime")) {
-      const primeSnap = await db.ref(PRIME_TIME_PATH).once("value");
-      if (primeSnap.exists()) {
-        primeConfig = primeSnap.val();
-      }
-    }
+    // All channels need the window to label events, even if none filter by prime time.
+    const primeConfig = await readPrimeTime(db);
 
     // 4. Process and send alerts independently for each configured server
     for (const cfg of guildConfigs) {
@@ -335,7 +169,7 @@ async function checkAndAnnounceUpcomingEvents() {
 
         const embeds = Array.from(groupedByTime.values())
           .slice(0, 10)
-          .map((eventsGroup) => buildGroupedEventEmbed(eventsGroup, "Regroup"));
+          .map((eventsGroup) => buildGroupedEventEmbed(eventsGroup, "Regroup", primeConfig));
 
         await channel.send({
           content: "@everyone",
@@ -377,6 +211,7 @@ client.once("clientReady", () => {
   console.log(`🤖 The 3rd Side Manager is running as ${client.user.tag}!`);
 
   startMarketplaceDelivery({ client, db });
+  startAlertTests({ client, db });
   checkAndAnnounceUpcomingEvents();
   setInterval(checkAndAnnounceUpcomingEvents, 60 * 1000);
 });
@@ -471,8 +306,7 @@ client.on("interactionCreate", async (interaction) => {
       });
 
       if (mode === "prime") {
-        const primeSnap = await db.ref(PRIME_TIME_PATH).once("value");
-        const primeVal = primeSnap.val();
+        const primeVal = await readPrimeTime(db);
         const primeRangeText =
           primeVal?.from && primeVal?.to
             ? `(\`${primeVal.from} – ${primeVal.to}\` UTC)`
@@ -596,6 +430,7 @@ client.on("interactionCreate", async (interaction) => {
       const eventEmbed = buildGroupedEventEmbed(
         nextEventsGroup,
         "Next Regroup",
+        await readPrimeTime(db),
       );
 
       await interaction.editReply({
@@ -728,7 +563,7 @@ client.on("interactionCreate", async (interaction) => {
         {
           name: "🛡️ `/event`",
           value:
-            "Displays the next scheduled clan event or epic boss spawn along with an exact real-time countdown.",
+            "Shows the next regroup, countdown, clan hall directions when set, and 🔴 (Out prime) outside prime time.",
         },
         {
           name: "🔔 `/alerts [all | prime | off]`",
