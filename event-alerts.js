@@ -70,6 +70,7 @@ function isEventInPrimeTime(timestampMs, config) {
 function parseEvent(id, data, now = Date.now(), overrideMs) {
   if (!data) return null;
   const hall = data.category === "ch" || data.type === "ch";
+  if (hall && data.skip === true && overrideMs === undefined) return null;
   const minutes = minutesUTC(data.time);
   const raw = data.respawnTimestamp || data.timestamp || data.date || data.time;
   let timestampMs = overrideMs;
