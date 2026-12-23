@@ -3,7 +3,11 @@ function nextClanPvp(now) {
   start.setUTCHours(19, 0, 0, 0);
   if (start.getTime() <= now) start.setUTCDate(start.getUTCDate() + 1);
   if (start.getUTCDay() === 0) start.setUTCDate(start.getUTCDate() + 1);
-  return { id: "clan-pvp", type: "clan-pvp", title: "Clan PVP", timestampMs: start.getTime() };
+  return clanPvpEvent(start.getTime());
+}
+
+function clanPvpEvent(timestampMs) {
+  return { id: "clan-pvp", type: "clan-pvp", title: "Clan PVP", timestampMs };
 }
 
 // Only automatic alerts consult skips. Never mute simultaneous bosses on a failed read.
@@ -20,4 +24,4 @@ async function applyClanPvpSkip(db, events) {
   return events.filter((event) => event.type !== "clan-pvp");
 }
 
-module.exports = { nextClanPvp, applyClanPvpSkip };
+module.exports = { clanPvpEvent, nextClanPvp, applyClanPvpSkip };
