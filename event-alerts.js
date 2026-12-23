@@ -4,6 +4,7 @@ const { EVENT_EMOJIS, EPIC_COLORS } = require("./event-style");
 const QUEEN_ANT_NAME = /\b(?:queen(?:[\s-]*ant)?|qa|aq|ant)\b/i;
 
 function getEventEmoji(title = "", type = "") {
+  if (type === "clan-pvp") return "⚔️";
   const text = `${title} ${type}`.toLowerCase();
 
   if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
@@ -28,6 +29,7 @@ function getEventEmoji(title = "", type = "") {
 }
 
 function getEventColor(title = "", type = "") {
+  if (type === "clan-pvp") return "#F43F5E";
   const text = `${title} ${type}`.toLowerCase();
 
   if (QUEEN_ANT_NAME.test(text.replaceAll("_", " ")))
