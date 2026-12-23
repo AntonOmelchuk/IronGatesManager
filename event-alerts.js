@@ -145,10 +145,6 @@ function buildGroupedEventEmbed(eventsGroup, customHeaderPrefix, primeConfig) {
     )
     .setTimestamp();
 
-  const pvp = eventsGroup.find((event) => event.type === "clan-pvp");
-  if (pvp) {
-    embed.addFields({ name: "Clan PVP", value: "19:00–20:00 UTC · Monday–Saturday" });
-  }
   const locations = eventsGroup.filter((event) => event.location).map((event) => {
     const label = eventsGroup.length > 1 ? `**${escapeMarkdown(event.title)}** · ` : "";
     return label + escapeMarkdown(event.location);

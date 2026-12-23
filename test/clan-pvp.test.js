@@ -12,7 +12,7 @@ test("Clan PVP follows UTC and jumps from Saturday to Monday", () => {
   assert.equal(nextClanPvp(at(27, 10)).timestampMs, at(28));
   const embed = buildGroupedEventEmbed([nextClanPvp(at(21, 18))], "Regroup").toJSON();
   assert.match(embed.title, /⚔️ Regroup: Clan PVP/);
-  assert.match(embed.fields.at(-1).value, /20:00 UTC/);
+  assert.deepEqual(embed.fields.map(({ name }) => name), ["⏰ Start Time", "⏳ Countdown"]);
 });
 
 test("only the selected UTC date and automatic PVP alert are muted", async () => {
