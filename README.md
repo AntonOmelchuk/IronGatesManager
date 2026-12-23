@@ -38,9 +38,12 @@ the legacy `prime_time`, then 07:00–23:00 UTC. The start is inclusive and the 
 including overnight windows. Prime-only subscriptions skip events outside the window.
 
 **Admin → Bot tests** on the website sends a test event card to the signed-in administrator's
-Discord DMs. Select a saved event and set a simulated UTC start within the next year. The test
+Discord DMs. Select a saved event or **Clan PVP** and set a simulated UTC start within the next year. The test
 uses the normal embed builder with a TEST label, disables mentions, and leaves schedules,
 subscriptions and live alert delivery untouched. Allow DMs from the bot. No channel setup is required.
+
+Clan PVP tests use the regular embed and a simulated start even on skipped days or Sundays.
+They leave the real regroup schedule and automatic reminders unchanged.
 
 The worker watches `users/<Discord ID>/botAlertTest` for ADMIN profiles only. It checks the current
 role again before sending, uses the profile key as the only destination and replaces each request

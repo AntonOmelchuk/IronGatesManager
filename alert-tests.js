@@ -1,3 +1,4 @@
+const { clanPvpEvent } = require("./clan-pvp");
 const { buildGroupedEventEmbed, parseEvent, readPrimeTime } = require("./event-alerts");
 
 const MAX_AGE_MS = 30000;
@@ -28,10 +29,10 @@ async function sendAlertTest({ db, client, snapshot, recent, now = Date.now() })
         Number.isSafeInteger(startMs) && startMs > now && startMs <= now + 366 * 86400000) {
       const [role, data, prime] = await Promise.all([
         snapshot.ref.child("role").once("value"),
-        db.ref("regroups/events").child(eventKey).once("value"),
+        eventKey === "clan-pvp" ? null : db.ref("regroups/events").child(eventKey).once("value"),
         readPrimeTime(db),
       ]);
-      const event = parseEvent(eventKey, data.val(), now, startMs);
+      const event = eventKey === "clan-pvp" ? clanPvpEvent(startMs) : parseEvent(eventKey, data.val(), now, startMs);
       if (role.val() === "ADMIN" && event) {
         recent.set(uid, now);
         const embed = buildGroupedEventEmbed([event], "Regroup", prime);

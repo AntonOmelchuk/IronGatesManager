@@ -112,3 +112,21 @@ test("test delivery rejects expired, unauthorized, duplicate and invalid request
   assert.equal(f.status(), "cooldown");
   assert.equal(f.messages.length, 0);
 });
+
+test("Clan PVP test uses the simulated time without a Firebase event and only DMs the admin", async () => {
+  const f = fixture({ key: "clan-pvp" });
+  await f.run();
+  assert.equal(f.status(), "sent");
+  assert.equal(f.messages.length, 1);
+  const [{ id, message }] = f.messages;
+  assert.equal(id, f.uid);
+  assert.deepEqual(message.allowedMentions.parse, []);
+  const card = message.embeds[0].toJSON();
+  assert.match(card.author.name, /TEST/);
+  assert.match(card.title, /⚔️ Regroup: Clan PVP/);
+  assert.deepEqual(card.fields.map(({ name }) => name), ["⏰ Start Time", "⏳ Countdown"]);
+  assert.ok(card.fields[0].value.includes(String(at(23) / 1000)));
+  const revoked = fixture({ key: "clan-pvp", liveRole: "MEMBER" });
+  await revoked.run();
+  assert.equal(revoked.messages.length, 0);
+});
