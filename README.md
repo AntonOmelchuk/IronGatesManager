@@ -118,3 +118,11 @@ npm test
 The Marketplace integration reads `marketplaceListings` and stores each server's selected channel and
 delivery progress under `discord_settings/marketplace/<guildId>`. Event alert settings are in
 `discord_settings/guilds/<guildId>`.
+
+### Clan PVP
+
+The bot calculates Clan PVP for Monday through Saturday, 19:00–20:00 UTC.
+No recurring Firebase event is required. The standard alert settings apply at approximately 18:30 UTC.
+To mute one reminder, set `regroups/clanPvp/skips/YYYY-MM-DD` to boolean `true` using the UTC date,
+or use Admin → Respawn on the website. Remove that date to restore the reminder before it fires.
+This leaves other alerts, the website timer and `/event` unchanged.

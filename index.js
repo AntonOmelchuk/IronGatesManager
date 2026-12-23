@@ -11,6 +11,7 @@ const { registerCommands } = require("./deploy-commands");
 const {
   buildGroupedEventEmbed, isEventInPrimeTime, parseEvent, readPrimeTime,
 } = require("./event-alerts");
+const { nextClanPvp, applyClanPvpSkip } = require("./clan-pvp");
 const { startAlertTests } = require("./alert-tests");
 const { handleMarketplaceCommand, startMarketplaceDelivery } = require("./marketplace");
 require("dotenv").config();
@@ -47,12 +48,11 @@ const sentNotifications = new Set();
 
 async function getUpcomingEventsList() {
   const snapshot = await db.ref(EVENTS_PATH).once("value");
-  if (!snapshot.exists()) return null;
-  const events = [];
   const now = Date.now();
+  const events = [nextClanPvp(now)];
   snapshot.forEach((child) => {
     const event = parseEvent(child.key, child.val(), now);
-    if (event && event.timestampMs >= now) events.push(event);
+    if (event && event.type !== "clan-pvp" && event.timestampMs >= now) events.push(event);
   });
   return events.sort((a, b) => a.timestampMs - b.timestampMs);
 }
@@ -113,12 +113,13 @@ async function checkAndAnnounceUpcomingEvents() {
     const targetLeadMs = LEAD_TIME_MINUTES * 60 * 1000;
 
     // Filter events that are currently inside the 30-minute trigger window
-    const windowEvents = eventsList.filter((event) => {
+    const candidates = eventsList.filter((event) => {
       const timeUntilEventMs = event.timestampMs - now;
       const diffFromTargetMs = targetLeadMs - timeUntilEventMs;
       return diffFromTargetMs >= -30000 && diffFromTargetMs <= 90000;
     });
 
+    const windowEvents = await applyClanPvpSkip(db, candidates);
     if (windowEvents.length === 0) return;
 
     // All channels need the window to label events, even if none filter by prime time.
@@ -563,7 +564,7 @@ client.on("interactionCreate", async (interaction) => {
         {
           name: "🛡️ `/event`",
           value:
-            "Shows the next regroup, countdown, clan hall directions when set, and 🔴 (Out prime) outside prime time.",
+            "Shows the next regroup (including Clan PVP, Mon–Sat 19:00 UTC), countdown, clan hall directions when set, and 🔴 (Out prime) outside prime time.",
         },
         {
           name: "🔔 `/alerts [all | prime | off]`",
