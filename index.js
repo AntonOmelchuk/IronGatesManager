@@ -47,9 +47,10 @@ const LEAD_TIME_MINUTES = 30;
 const sentNotifications = new Set();
 
 async function getUpcomingEventsList() {
-  const snapshot = await db.ref(EVENTS_PATH).once("value");
+  const regroups = await db.ref("regroups").once("value");
+  const snapshot = regroups.child("events");
   const now = Date.now();
-  const events = [nextClanPvp(now)];
+  const events = [nextClanPvp(now, regroups.child("clanPvp/disabled").val())];
   snapshot.forEach((child) => {
     const event = parseEvent(child.key, child.val(), now);
     if (event && event.type !== "clan-pvp" && event.timestampMs >= now) events.push(event);
@@ -564,7 +565,7 @@ client.on("interactionCreate", async (interaction) => {
         {
           name: "🛡️ `/event`",
           value:
-            "Shows the next regroup (including Clan PVP, Mon–Sat 19:00 UTC), countdown, clan hall directions when set, and 🔴 (Out prime) outside prime time.",
+            "Shows the next regroup (including Clan PVP, Mon–Fri 19:00 UTC), countdown, clan hall directions when set, and 🔴 (Out prime) outside prime time.",
         },
         {
           name: "🔔 `/alerts [all | prime | off]`",
