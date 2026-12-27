@@ -1,8 +1,13 @@
-function nextClanPvp(now) {
+function nextClanPvp(now, disabled = {}) {
   const start = new Date(now);
   start.setUTCHours(19, 0, 0, 0);
   if (start.getTime() <= now) start.setUTCDate(start.getUTCDate() + 1);
-  if (start.getUTCDay() === 0) start.setUTCDate(start.getUTCDate() + 1);
+  while (
+    start.getUTCDay() === 0 || start.getUTCDay() === 6 ||
+    disabled?.[start.toISOString().slice(0, 10)] === true
+  ) {
+    start.setUTCDate(start.getUTCDate() + 1);
+  }
   return clanPvpEvent(start.getTime());
 }
 

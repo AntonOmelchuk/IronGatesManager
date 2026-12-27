@@ -42,7 +42,7 @@ Discord DMs. Select a saved event or **Clan PVP** and set a simulated UTC start 
 uses the normal embed builder with a TEST label, disables mentions, and leaves schedules,
 subscriptions and live alert delivery untouched. Allow DMs from the bot. No channel setup is required.
 
-Clan PVP tests use the regular embed and a simulated start even on skipped days or Sundays.
+Clan PVP tests use the regular embed and a simulated start even on skipped or disabled days and weekends.
 They leave the real regroup schedule and automatic reminders unchanged.
 
 The worker watches `users/<Discord ID>/botAlertTest` for ADMIN profiles only. It checks the current
@@ -124,8 +124,12 @@ delivery progress under `discord_settings/marketplace/<guildId>`. Event alert se
 
 ### Clan PVP
 
-The bot calculates Clan PVP for Monday through Saturday, 19:00–20:00 UTC.
+The bot calculates Clan PVP for Monday through Friday, 19:00–20:00 UTC.
 No recurring Firebase event is required. The standard alert settings apply at approximately 18:30 UTC.
 To mute one reminder, set `regroups/clanPvp/skips/YYYY-MM-DD` to boolean `true` using the UTC date,
 or use Admin → Respawn on the website. Remove that date to restore the reminder before it fires.
 This leaves other alerts, the website timer and `/event` unchanged.
+
+**Disable** in Admin → Respawn sets `regroups/clanPvp/disabled/YYYY-MM-DD` to boolean `true`.
+Both `/event` and automatic alerts skip that UTC date. Restore removes the flag without changing
+any separate Discord-only Skip setting or deleting messages already sent.
